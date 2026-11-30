@@ -832,6 +832,70 @@ class ExperimentRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
             self.registry.snapshot()
 
+
+    def test_v2_budget_counts_historical_imports_and_preserves_idempotent_resume(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        experiment_id = registered["experiment_id"]
+        config = spec["trial_plan"][0]
+        context = execution_context()
+
+        source_metadata = {
+            "source_run_url": context["run_url"],
+            "source_started_at_utc": "2026-11-29T01:00:00+00:00",
+            "source_completed_at_utc": "2026-11-29T01:10:00+00:00",
+            "source_artifact_id": 12345,
+            "source_artifact_zip_sha256": digest("import-zip"),
+            "source_manifest_sha256": digest("import-manifest"),
+            "source_model_artifacts_sha256": digest("import-artifacts"),
+            "source_evidence_sha256": digest("import-evidence"),
+            "scientific_result_status": "complete_exploratory",
+            "confirmatory_eligible": False,
+        }
+
+        def verifier(metadata, execution):
+            return {
+                "schema": "lottery.github-actions-verification/v1",
+                "verifier_id": "test-github-verifier",
+                "verified": True,
+                "source_metadata_sha256": hashlib.sha256(canonicalize(metadata)).hexdigest(),
+                "artifact_zip_sha256": metadata["source_artifact_zip_sha256"],
+                "source_evidence_sha256": metadata["source_evidence_sha256"],
+                "verified_at_utc": "2026-11-30T00:00:00+00:00",
+            }
+
+        kwargs = {
+            "experiment_id": experiment_id,
+            "config": config,
+            "actor": "test-suite",
+            "execution_context": context,
+            "source_metadata": source_metadata,
+            "metadata_verifier": verifier,
+            "expected_repository": "Be90nia/Lottery",
+            "expected_repository_id": "1461523125",
+            "expected_workflow_id": 423307604,
+            "expected_workflow_path": ".github/workflows/subset-research.yml",
+        }
+        imported = self.registry.import_completed_trial(
+            attempt_id="imported-first", **kwargs,
+        )
+        self.assertEqual(imported["status"], "completed_uncommitted")
+        resumed = self.registry.import_completed_trial(
+            attempt_id="imported-first", **kwargs,
+        )
+        self.assertEqual(resumed["attempt_id"], "imported-first")
+        with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
+            self.registry.import_completed_trial(
+                attempt_id="imported-second",
+                execution_context=execution_context(attempt="2"),
+                **{key: value for key, value in kwargs.items() if key != "execution_context"},
+            )
+        self.assertEqual(
+            set(self.registry.snapshot()["experiments"][experiment_id]["attempts"]),
+            {"imported-first"},
+        )
+
+
     def test_v2_budget_rejects_boolean_limits_and_unbounded_no_retry_policy(self):
         invalid = budgeted_experiment_spec()
         invalid["execution_budget"]["max_total_trial_starts"] = True
