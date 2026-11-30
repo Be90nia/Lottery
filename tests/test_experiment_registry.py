@@ -811,6 +811,34 @@ class ExperimentRegistryTests(unittest.TestCase):
             {"budget-first"},
         )
 
+
+    def test_v2_registration_budget_schema_is_revalidated_during_replay(self):
+        spec = budgeted_experiment_spec()
+        spec["execution_budget"]["max_total_trial_starts"] = True
+        experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+        registration = {
+            "schema": "lottery.experiment-registration/v1",
+            "experiment_id": experiment_id,
+            "spec_sha256": experiment_id,
+            "spec": spec,
+            "approval_sha256": None,
+        }
+        path = self.registry._registration_path(experiment_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(canonicalize(registration))
+        self.registry._append_event_locked({
+            "schema": EVENT_SCHEMA,
+            "event_id": f"register:{experiment_id}",
+            "event_type": "experiment_registered",
+            "occurred_at_utc": "2026-11-30T00:00:00+00:00",
+            "actor": "test-suite",
+            "experiment_id": experiment_id,
+            "approval_sha256": None,
+        })
+        with self.assertRaisesRegex(ExperimentRegistryError, "positive integer"):
+            self.registry.snapshot()
+
+
     def test_v2_budget_is_enforced_during_event_replay(self):
         spec = budgeted_experiment_spec()
         registered = self.registry.register_experiment(spec, actor="test-suite")
