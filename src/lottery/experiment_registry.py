@@ -22,6 +22,7 @@ from .storage import FileSystemObjectStore, StorageError
 
 
 EXPERIMENT_SCHEMA = "lottery.experiment-preregistration/v1"
+EXPERIMENT_SCHEMA_V2 = "lottery.experiment-preregistration/v2"
 EVENT_SCHEMA = "lottery.experiment-event/v1"
 CONFIRMATORY_BOOTSTRAP_REPLICATES = 1000
 CONFIRMATORY_BLOCK_LENGTH = 50
@@ -238,6 +239,24 @@ def _read_canonical(path: Path) -> dict[str, Any]:
     return value
 
 
+def _assert_execution_budget_available(
+    spec: dict[str, Any], attempts: dict[str, dict[str, Any]], config_sha256: str,
+) -> None:
+    """Enforce an immutable v2 start budget; v1 registrations retain legacy semantics."""
+    budget = spec.get("execution_budget")
+    if spec.get("schema") != EXPERIMENT_SCHEMA_V2:
+        return
+    if not isinstance(budget, dict):
+        raise ExperimentRegistryError("v2 experiment execution budget is missing")
+    total = len(attempts)
+    per_trial = sum(1 for attempt in attempts.values()
+                    if attempt.get("config_sha256") == config_sha256)
+    if total >= budget["max_total_trial_starts"]:
+        raise ExperimentRegistryError("experiment execution budget exhausted")
+    if per_trial >= budget["max_attempts_per_trial"]:
+        raise ExperimentRegistryError("trial execution budget exhausted")
+
+
 def _validate_spec(spec: dict[str, Any]) -> None:
     required = {
         "schema", "experiment_name", "experiment_class", "parent_experiment_id",
@@ -249,9 +268,36 @@ def _validate_spec(spec: dict[str, Any]) -> None:
         "seed_commitment_sha256", "holdout_accessed", "outcomes_observed",
         "population_claim", "population_evidence_sha256",
     }
-    if not isinstance(spec, dict) or set(spec) != required:
-        raise ExperimentRegistryError("experiment specification fields do not match the closed preregistration schema")
-    if spec["schema"] != EXPERIMENT_SCHEMA:
+    if not isinstance(spec, dict):
+        raise ExperimentRegistryError("experiment specification must be an object")
+    schema = spec.get("schema")
+    if schema == EXPERIMENT_SCHEMA:
+        if set(spec) != required:
+            raise ExperimentRegistryError("experiment specification fields do not match the closed v1 preregistration schema")
+    elif schema == EXPERIMENT_SCHEMA_V2:
+        if set(spec) != required | {"execution_budget"}:
+            raise ExperimentRegistryError("experiment specification fields do not match the closed v2 preregistration schema")
+        budget = spec["execution_budget"]
+        budget_fields = {
+            "max_total_trial_starts", "max_attempts_per_trial", "counting_event",
+            "count_imported_attempts", "retry_policy",
+        }
+        if not isinstance(budget, dict) or set(budget) != budget_fields:
+            raise ExperimentRegistryError("execution_budget fields do not match the closed v2 budget schema")
+        for field in ("max_total_trial_starts", "max_attempts_per_trial"):
+            if type(budget[field]) is not int or budget[field] < 1:
+                raise ExperimentRegistryError(f"execution_budget.{field} must be a positive integer")
+        if budget["max_attempts_per_trial"] > budget["max_total_trial_starts"]:
+            raise ExperimentRegistryError("per-trial execution budget cannot exceed the experiment budget")
+        if budget["counting_event"] != "trial_started" or budget["count_imported_attempts"] is not True:
+            raise ExperimentRegistryError("v2 budgets must count every local and imported trial_started event")
+        if budget["retry_policy"] not in ("none", "bounded"):
+            raise ExperimentRegistryError("execution_budget.retry_policy must be none or bounded")
+        if budget["retry_policy"] == "none" and (
+            budget["max_total_trial_starts"] != 1 or budget["max_attempts_per_trial"] != 1
+        ):
+            raise ExperimentRegistryError("retry_policy=none requires both execution budget limits to equal one")
+    else:
         raise ExperimentRegistryError("unsupported experiment preregistration schema")
     for field in ("experiment_name", "hypothesis", "model_family", "population_key", "primary_metric"):
         if not isinstance(spec[field], str) or not spec[field].strip():
@@ -452,6 +498,7 @@ class ExperimentRegistry:
                     raise ExperimentRegistryError("experiment registration content hash mismatch")
                 if registration.get("schema") != "lottery.experiment-registration/v1":
                     raise ExperimentRegistryError("unsupported experiment registration record")
+                _validate_spec(spec)
                 approval_hash = registration.get("approval_sha256")
                 if registration["spec"]["experiment_class"] == "confirmatory" and not _is_sha(approval_hash):
                     raise ExperimentRegistryError("confirmatory experiment lacks its immutable approval receipt")
@@ -475,6 +522,7 @@ class ExperimentRegistry:
                 allowed = {_sha(canonicalize(x)) for x in spec["trial_plan"]}
                 if event.get("config_sha256") not in allowed:
                     raise ExperimentRegistryError("trial config was not preregistered")
+                _assert_execution_budget_available(spec, attempts, event["config_sha256"])
                 approval_hash = experiments[experiment_id]["registration"].get("approval_sha256")
                 if "approval_sha256" in event and event["approval_sha256"] != approval_hash:
                     raise ExperimentRegistryError("trial start approval receipt does not match registration")
@@ -779,6 +827,7 @@ class ExperimentRegistry:
                         and existing["status"] == "running"):
                     return existing
                 raise ExperimentRegistryError("attempt_id already exists with a different or terminal state")
+            _assert_execution_budget_available(spec, experiment["attempts"], config_hash)
             if execution_context is not None:
                 self._assert_execution_identity_unbound(
                     snapshot, execution_id=execution_context["execution_id"],
@@ -890,6 +939,7 @@ class ExperimentRegistry:
                 raise ExperimentRegistryError("historical import config was not in the immutable trial plan")
             existing = experiment["attempts"].get(attempt_id)
             if existing is None:
+                _assert_execution_budget_available(spec, experiment["attempts"], config_sha256)
                 self._assert_execution_identity_unbound(
                     snapshot, execution_id=context["execution_id"],
                     experiment_id=experiment_id, attempt_id=attempt_id,
