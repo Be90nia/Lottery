@@ -7,6 +7,7 @@ from pathlib import Path
 from lottery.experiment_registry import (
     EVENT_SCHEMA,
     EXPERIMENT_SCHEMA,
+    EXPERIMENT_SCHEMA_V2,
     ExperimentApprovalError,
     ExperimentRegistry,
     ExperimentRegistryError,
@@ -77,6 +78,19 @@ def experiment_spec(*, experiment_class="confirmatory", parent=None, outcomes_ob
         "population_claim": "pooled",
         "population_evidence_sha256": None,
     }
+
+
+def budgeted_experiment_spec():
+    spec = experiment_spec(experiment_class="exploratory", outcomes_observed=True)
+    spec["schema"] = EXPERIMENT_SCHEMA_V2
+    spec["execution_budget"] = {
+        "max_total_trial_starts": 1,
+        "max_attempts_per_trial": 1,
+        "counting_event": "trial_started",
+        "count_imported_attempts": True,
+        "retry_policy": "none",
+    }
+    return spec
 
 
 class ExperimentRegistryTests(unittest.TestCase):
@@ -771,6 +785,81 @@ class ExperimentRegistryTests(unittest.TestCase):
         self.registry.events_path.write_bytes(raw.replace(b"trial_started", b"trial_corrupt", 1))
         with self.assertRaisesRegex(ExperimentRegistryError, "hash chain failed"):
             self.registry.snapshot()
+
+
+    def test_v2_budget_is_consumed_by_failed_attempt_and_blocks_retry(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        experiment_id = registered["experiment_id"]
+        config = spec["trial_plan"][0]
+        self.registry.start_trial(
+            experiment_id=experiment_id, attempt_id="budget-first",
+            config=config, actor="test-suite",
+        )
+        self.registry.finish_trial(
+            experiment_id=experiment_id, attempt_id="budget-first",
+            terminal_status="runner_error", failure_code="runner_crash",
+            actor="test-suite",
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
+            self.registry.start_trial(
+                experiment_id=experiment_id, attempt_id="budget-retry",
+                config=config, actor="test-suite",
+            )
+        self.assertEqual(
+            set(self.registry.snapshot()["experiments"][experiment_id]["attempts"]),
+            {"budget-first"},
+        )
+
+    def test_v2_budget_is_enforced_during_event_replay(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        experiment_id = registered["experiment_id"]
+        config_hash = digest(canonicalize(spec["trial_plan"][0]).decode("utf-8"))
+        for attempt_id in ("replay-first", "replay-overrun"):
+            self.registry._append_event_locked({
+                "schema": EVENT_SCHEMA,
+                "event_id": digest(f"{experiment_id}:{attempt_id}:start"),
+                "event_type": "trial_started",
+                "occurred_at_utc": "2026-11-30T00:00:00+00:00",
+                "actor": "test-suite",
+                "experiment_id": experiment_id,
+                "attempt_id": attempt_id,
+                "config_sha256": config_hash,
+                "execution_context": None,
+                "approval_sha256": None,
+            })
+        with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
+            self.registry.snapshot()
+
+    def test_v2_budget_rejects_boolean_limits_and_unbounded_no_retry_policy(self):
+        invalid = budgeted_experiment_spec()
+        invalid["execution_budget"]["max_total_trial_starts"] = True
+        with self.assertRaisesRegex(ExperimentRegistryError, "positive integer"):
+            self.registry.register_experiment(invalid, actor="test-suite")
+        invalid = budgeted_experiment_spec()
+        invalid["execution_budget"]["max_total_trial_starts"] = 2
+        with self.assertRaisesRegex(ExperimentRegistryError, "retry_policy=none"):
+            self.registry.register_experiment(invalid, actor="test-suite")
+
+    def test_v1_registration_keeps_legacy_unbudgeted_retry_semantics(self):
+        spec = experiment_spec(experiment_class="exploratory")
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        config = spec["trial_plan"][0]
+        for attempt_id in ("legacy-one", "legacy-two"):
+            self.registry.start_trial(
+                experiment_id=registered["experiment_id"], attempt_id=attempt_id,
+                config=config, actor="test-suite",
+            )
+            self.registry.finish_trial(
+                experiment_id=registered["experiment_id"], attempt_id=attempt_id,
+                terminal_status="runner_error", failure_code="test_failure",
+                actor="test-suite",
+            )
+        self.assertEqual(
+            len(self.registry.snapshot()["experiments"][registered["experiment_id"]]["attempts"]),
+            2,
+        )
 
 
 if __name__ == "__main__":
