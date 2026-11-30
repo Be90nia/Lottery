@@ -58,19 +58,27 @@ def validate_subset_research_gate(lines: list[str]) -> list[str]:
         errors.append("full-rolling-origin job requires issues: read for GitHub comment verification")
     workflow = "\n".join(lines)
     push_workflow = workflow.split("workflow_dispatch:", 1)[0]
+    consumed_branches = (
+        "feat/lot-055-preregistered-holm-inference",
+        "feat/lot-063-prospective-score-ledger",
+        "feat/lot-064-g3-runtime-binding-isolated",
+        "feat/lottery-g3-g3-acceptance-20261127",
+        "feat/lot055-cp-calibration-lineage",
+    )
+    for branch in consumed_branches:
+        if branch in push_workflow:
+            errors.append(f"consumed research branch must be excluded from automatic push triggers: {branch}")
     if "feat/lot055-cp-calibration-lineage" in push_workflow:
         errors.append(
             "CP diagnostic branch must remain excluded from automatic full-evaluation push triggers"
         )
-    consumed_g3_branch = "feat/lottery-g3-g3-acceptance-20261127"
-    guard = "github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'"
-    if consumed_g3_branch in push_workflow:
-        errors.append("consumed G3 branch must be excluded from automatic full-evaluation push triggers")
     if full_job is not None and reconcile_job is not None and full_job < reconcile_job:
-        if not any(guard in line for line in lines[full_job:reconcile_job]):
-            errors.append("consumed G3 branch must be blocked from manual dispatch in full-rolling-origin")
-        if not any(guard in line for line in lines[reconcile_job:]):
-            errors.append("consumed G3 branch must be blocked from manual dispatch in reconcile")
+        for branch in consumed_branches:
+            guard = f"github.ref != 'refs/heads/{branch}'"
+            if not any(guard in line for line in lines[full_job:reconcile_job]):
+                errors.append(f"consumed research branch must be blocked from manual dispatch in full-rolling-origin: {branch}")
+            if not any(guard in line for line in lines[reconcile_job:]):
+                errors.append(f"consumed research branch must be blocked from manual dispatch in reconcile: {branch}")
     return errors
 
 

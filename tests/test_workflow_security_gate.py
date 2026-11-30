@@ -21,13 +21,24 @@ class WorkflowSecurityGateOrderingTests(unittest.TestCase):
             "- name: Run full frozen 2,649-target exact-subset evaluation",
             "workflow_dispatch:",
             "full-rolling-origin:",
-            "  if: github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'",
+            "  if: >-",
+            "    github.ref != 'refs/heads/feat/lot-055-preregistered-holm-inference'",
+            "    github.ref != 'refs/heads/feat/lot-063-prospective-score-ledger'",
+            "    github.ref != 'refs/heads/feat/lot-064-g3-runtime-binding-isolated'",
+            "    github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'",
+            "    github.ref != 'refs/heads/feat/lot055-cp-calibration-lineage'",
             "  permissions:",
             "    contents: read",
             "    actions: read",
             "    issues: read",
             "reconcile:",
-            "  if: always() && github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'",
+            "  if: >-",
+            "    always()",
+            "    github.ref != 'refs/heads/feat/lot-055-preregistered-holm-inference'",
+            "    github.ref != 'refs/heads/feat/lot-063-prospective-score-ledger'",
+            "    github.ref != 'refs/heads/feat/lot-064-g3-runtime-binding-isolated'",
+            "    github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'",
+            "    github.ref != 'refs/heads/feat/lot055-cp-calibration-lineage'",
         ]
         self.assertEqual(validate_subset_research_gate(lines), [])
 
@@ -108,7 +119,7 @@ class WorkflowSecurityGateOrderingTests(unittest.TestCase):
             "reconcile:",
             "  if: always() && github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'",
         ]
-        self.assertTrue(any("consumed G3 branch must be excluded" in item
+        self.assertTrue(any("consumed research branch must be excluded" in item
                             for item in validate_subset_research_gate(lines)))
 
     def test_requires_manual_dispatch_guard_for_consumed_g3_branch(self):

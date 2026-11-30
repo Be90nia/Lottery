@@ -1,30 +1,7 @@
 name: exact-subset-research
 
 on:
-  # Frozen research launch for the preregistered, solver-amendment and G3
-  # execution-binding branches. Never run on arbitrary pushes.
-  # Each allowlisted push is a fresh, run-bound execution; cross-run model checkpoints are never reused.
-  push:
-    branches:
-      - feat/lot-055-preregistered-holm-inference
-      - feat/lot-063-prospective-score-ledger
-      - feat/lot-064-g3-runtime-binding-isolated
-    paths:
-      - .github/workflows/subset-research.yml
-      - src/lottery/subset_model/artifact.py
-      - src/lottery/subset_model/conditional_poisson.py
-      - src/lottery/subset_model/exponential.py
-      - src/lottery/subset_model/rolling_origin_ledger.py
-      - scripts/run_subset_rolling_origin.py
-      - scripts/verify_cp_registration_source.py
-      - scripts/reconcile_experiment_executions.py
-      - scripts/import_g3_historical_execution.py
-      - src/lottery/execution_context.py
-      - src/lottery/experiment_registry.py
-      - src/lottery/storage.py
-      - docs/G3_DIAGNOSTIC_REGISTRATION_2026-11-22.json
-      - docs/LOT055_CP_CALIBRATION_REGISTRATION_2026-11-27_G3-02.json
-      - docs/G3_HISTORICAL_EXECUTION_EVIDENCE_2026-11-20.json
+  # Full exact-subset research is manual-dispatch only; all existing one-shot branches are blocked below.
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,8 +12,13 @@ concurrency:
 
 jobs:
   full-rolling-origin:
-    # The G3-02 one-shot execution is consumed; keep manual dispatch inert on this branch.
-    if: github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'
+    # All currently registered one-shot branches have consumed their execution budgets.
+    if: >-
+      github.ref != 'refs/heads/feat/lot-055-preregistered-holm-inference' &&
+      github.ref != 'refs/heads/feat/lot-063-prospective-score-ledger' &&
+      github.ref != 'refs/heads/feat/lot-064-g3-runtime-binding-isolated' &&
+      github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127' &&
+      github.ref != 'refs/heads/feat/lot055-cp-calibration-lineage'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -257,7 +239,13 @@ jobs:
           retention-days: 90
 
   reconcile:
-    if: always() && github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'
+    if: >-
+      always() &&
+      github.ref != 'refs/heads/feat/lot-055-preregistered-holm-inference' &&
+      github.ref != 'refs/heads/feat/lot-063-prospective-score-ledger' &&
+      github.ref != 'refs/heads/feat/lot-064-g3-runtime-binding-isolated' &&
+      github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127' &&
+      github.ref != 'refs/heads/feat/lot055-cp-calibration-lineage'
     needs: full-rolling-origin
     runs-on: ubuntu-latest
     permissions:
