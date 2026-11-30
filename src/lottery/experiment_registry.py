@@ -498,6 +498,7 @@ class ExperimentRegistry:
                     raise ExperimentRegistryError("experiment registration content hash mismatch")
                 if registration.get("schema") != "lottery.experiment-registration/v1":
                     raise ExperimentRegistryError("unsupported experiment registration record")
+                _validate_spec(spec)
                 approval_hash = registration.get("approval_sha256")
                 if registration["spec"]["experiment_class"] == "confirmatory" and not _is_sha(approval_hash):
                     raise ExperimentRegistryError("confirmatory experiment lacks its immutable approval receipt")
