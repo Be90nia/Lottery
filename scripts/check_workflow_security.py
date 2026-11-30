@@ -57,10 +57,20 @@ def validate_subset_research_gate(lines: list[str]) -> list[str]:
     elif not any(line.strip() == "issues: read" for line in lines[full_job:reconcile_job]):
         errors.append("full-rolling-origin job requires issues: read for GitHub comment verification")
     workflow = "\n".join(lines)
-    if "feat/lot055-cp-calibration-lineage" in workflow.split("workflow_dispatch:", 1)[0]:
+    push_workflow = workflow.split("workflow_dispatch:", 1)[0]
+    if "feat/lot055-cp-calibration-lineage" in push_workflow:
         errors.append(
             "CP diagnostic branch must remain excluded from automatic full-evaluation push triggers"
         )
+    consumed_g3_branch = "feat/lottery-g3-g3-acceptance-20261127"
+    guard = "github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'"
+    if consumed_g3_branch in push_workflow:
+        errors.append("consumed G3 branch must be excluded from automatic full-evaluation push triggers")
+    if full_job is not None and reconcile_job is not None and full_job < reconcile_job:
+        if not any(guard in line for line in lines[full_job:reconcile_job]):
+            errors.append("consumed G3 branch must be blocked from manual dispatch in full-rolling-origin")
+        if not any(guard in line for line in lines[reconcile_job:]):
+            errors.append("consumed G3 branch must be blocked from manual dispatch in reconcile")
     return errors
 
 

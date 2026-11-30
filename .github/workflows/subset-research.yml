@@ -9,7 +9,6 @@ on:
       - feat/lot-055-preregistered-holm-inference
       - feat/lot-063-prospective-score-ledger
       - feat/lot-064-g3-runtime-binding-isolated
-      - feat/lottery-g3-g3-acceptance-20261127
     paths:
       - .github/workflows/subset-research.yml
       - src/lottery/subset_model/artifact.py
@@ -36,6 +35,8 @@ concurrency:
 
 jobs:
   full-rolling-origin:
+    # The G3-02 one-shot execution is consumed; keep manual dispatch inert on this branch.
+    if: github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -256,7 +257,7 @@ jobs:
           retention-days: 90
 
   reconcile:
-    if: always()
+    if: always() && github.ref != 'refs/heads/feat/lottery-g3-g3-acceptance-20261127'
     needs: full-rolling-origin
     runs-on: ubuntu-latest
     permissions:
