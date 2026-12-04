@@ -9,6 +9,7 @@ import zipfile
 from lottery.source_history import (
     SourceHistoryError,
     sha256,
+    derive_attempt_inventory,
     verify_event_chain,
     verify_prefix_extension,
     verify_zip_bytes,
@@ -100,7 +101,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
                 previous = parse_event(lines[-1])["event_hash"]
             body = {**body, "prev_event_hash": previous}
             digest = sha256(canonicalize(body))
-            lines.append(canonicalize({**body, "event_hash": digest}) + b"\\n")
+            lines.append(canonicalize({**body, "event_hash": digest}) + b"\n")
 
         from lottery.subset_model.artifact import parse_json_strict as parse_event
         experiment_id = "a" * 64
