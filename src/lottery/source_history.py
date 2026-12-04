@@ -520,6 +520,94 @@ def _verify_reconciliation_report_shape(
         raise SourceHistoryError("source reconciliation report does not reconcile to the source registry identity")
 
 
+def verify_reconciliation_findings_projection(
+    report: dict[str, Any],
+    attempt_inventory: list[dict[str, Any]],
+    unreferenced_receipt_bundles: list[str],
+) -> list[dict[str, Any]]:
+    """Recompute registry-derived findings and return unbound Actions runs.
+
+    The returned workflow-run findings still require live GitHub API checks by
+    the caller. This function independently derives every finding that can be
+    reconstructed from the archived registry and receipt bundle inventory.
+    """
+    if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
+        raise SourceHistoryError("source reconciliation report findings are malformed")
+    findings = report["findings"]
+    unbound = [item for item in findings if item.get("code") == "workflow_run_without_registry_binding"]
+    bound_run_ids: set[int] = set()
+    for attempt in attempt_inventory:
+        context = attempt.get("execution_context")
+        if not isinstance(context, dict) or type(context.get("run_id")) is not int:
+            raise SourceHistoryError("registered source attempt lacks a numeric Actions run ID")
+        bound_run_ids.add(context["run_id"])
+    unbound_ids = []
+    for item in unbound:
+        run_id = item.get("run_id")
+        if (type(run_id) is not int or run_id <= 0 or run_id in bound_run_ids
+                or type(item.get("run_attempt")) is not int or item["run_attempt"] <= 0
+                or not re.fullmatch(r"[0-9a-f]{40}", str(item.get("head_sha", "")))
+                or not isinstance(item.get("html_url"), str)
+                or item.get("severity") != "warning"
+                or item.get("status") != "completed"
+                or item.get("conclusion") not in ("success", "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale")):
+            raise SourceHistoryError("unbound workflow-run finding has malformed or registry-bound identity")
+        unbound_ids.append(run_id)
+    if len(unbound_ids) != len(set(unbound_ids)):
+        raise SourceHistoryError("unbound workflow-run findings contain duplicate run IDs")
+    if report.get("workflow_run_count_scanned") != len(bound_run_ids | set(unbound_ids)):
+        raise SourceHistoryError("source reconciliation workflow-run count does not match bound and unbound run inventories")
+
+    orphaned = set(unreferenced_receipt_bundles)
+    expected_registry_findings: list[dict[str, Any]] = []
+    legacy_first_g3_sha = "1bf59f4c23f8082eb9289d3ae8ae3603312ebe05"
+    for attempt in attempt_inventory:
+        context = attempt["execution_context"]
+        common = {
+            "experiment_id": attempt["experiment_id"],
+            "attempt_id": attempt["attempt_id"],
+            "run_id": context["run_id"],
+            "run_attempt": context["run_attempt"],
+            "severity": "warning",
+        }
+        if attempt["terminal_status"] == "completed_uncommitted":
+            expected_registry_findings.append({
+                **common, "code": "historical_execution_not_durably_committed",
+            })
+        if attempt["terminal_status"] == "runner_error":
+            execution_id = attempt["execution_id"]
+            bundle_name = f"experiment-registry/storage-receipts/{execution_id}.json"
+            if bundle_name in orphaned:
+                expected_registry_findings.append({
+                    **common,
+                    "code": "storage_bundle_for_failed_execution",
+                    "execution_id": execution_id,
+                    "registry_status": "runner_error",
+                    "failure_code": attempt["failure_code"],
+                })
+            if attempt.get("artifact_commit_event_id") is None:
+                expected_registry_findings.append({
+                    **common,
+                    "code": (
+                        "legacy_first_g3_run_missing_artifact_commit_event"
+                        if attempt.get("producer_commit_sha") == legacy_first_g3_sha
+                        else "execution_missing_artifact_commit_event"
+                    ),
+                    "execution_id": execution_id,
+                    "registry_status": "runner_error",
+                })
+    actual_registry_findings = [
+        item for item in findings
+        if item.get("code") != "workflow_run_without_registry_binding"
+    ]
+    key = lambda item: (
+        item.get("run_id", 0), item["code"], item.get("attempt_id", "")
+    )
+    if sorted(actual_registry_findings, key=key) != sorted(expected_registry_findings, key=key):
+        raise SourceHistoryError("source reconciliation registry findings differ from independently derived attempt/receipt state")
+    return unbound
+
+
 def verify_source_archive(
     raw: bytes, envelope: dict[str, Any], reconciliation_raw: bytes | None = None
 ) -> dict[str, Any]:
