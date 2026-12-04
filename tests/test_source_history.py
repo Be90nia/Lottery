@@ -440,19 +440,19 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             {
                 "code": "storage_bundle_for_failed_execution", "severity": "warning",
                 "experiment_id": "a" * 64, "attempt_id": "failed-legacy",
-                "run_id": 100, "run_attempt": 1, "execution_id": "b" * 64,
+                "run_id": 100, "execution_id": "b" * 64,
                 "registry_status": "runner_error", "failure_code": "ExperimentRegistryError",
             },
             {
                 "code": "legacy_first_g3_run_missing_artifact_commit_event", "severity": "warning",
                 "experiment_id": "a" * 64, "attempt_id": "failed-legacy",
-                "run_id": 100, "run_attempt": 1, "execution_id": "b" * 64,
+                "run_id": 100, "execution_id": "b" * 64,
                 "registry_status": "runner_error",
             },
             {
                 "code": "execution_missing_artifact_commit_event", "severity": "warning",
                 "experiment_id": "a" * 64, "attempt_id": "failed-modern",
-                "run_id": 101, "run_attempt": 1, "execution_id": "c" * 64,
+                "run_id": 101, "execution_id": "c" * 64,
                 "registry_status": "runner_error",
             },
             {
