@@ -88,7 +88,80 @@ class SourceHistoryVerificationTests(unittest.TestCase):
                     raw, expected_sha256=sha256(raw), expected_byte_length=len(raw)
                 )
 
-    def test_zip_rejects_symlinks(self):
+
+
+
+    def test_closed_envelope_binds_registry_registration_and_attempt_projection(self):
+        from lottery.source_history import verify_source_envelope
+
+        def append_event(lines, body):
+            previous = "0" * 64
+            if lines:
+                previous = parse_event(lines[-1])["event_hash"]
+            body = {**body, "prev_event_hash": previous}
+            digest = sha256(canonicalize(body))
+            lines.append(canonicalize({**body, "event_hash": digest}) + b"\\n")
+
+        from lottery.subset_model.artifact import parse_json_strict as parse_event
+        experiment_id = "a" * 64
+        lines = []
+        common = {
+            "schema": "lottery.experiment-event/v1",
+            "occurred_at_utc": "2026-12-01T00:00:00+00:00",
+            "actor": "test",
+            "experiment_id": experiment_id,
+        }
+        append_event(lines, {
+            **common, "event_id": "register", "event_type": "experiment_registered",
+            "approval_sha256": None,
+        })
+        append_event(lines, {
+            **common, "event_id": "start", "event_type": "trial_started",
+            "attempt_id": "attempt-1", "config_sha256": "b" * 64,
+            "execution_context": None,
+        })
+        append_event(lines, {
+            **common, "event_id": "finish", "event_type": "trial_finished",
+            "attempt_id": "attempt-1", "terminal_status": "runner_error",
+            "artifact_sha256": None, "result_sha256": None, "failure_code": "runner_crash",
+            "execution_id": None,
+        })
+        events_raw = b"".join(lines)
+        chain = verify_event_chain(events_raw)
+        source = {
+            "repository": "owner/repo", "repository_id": 123,
+            "workflow_id": 456, "workflow_path": ".github/workflows/test.yml",
+            "run_id": 789, "run_attempt": 1, "run_number": 10,
+            "ref": "refs/heads/test", "sha": "c" * 40,
+            "run_url": "https://github.com/owner/repo/actions/runs/789",
+        }
+        artifact = {
+            "artifact_id": 321, "artifact_name": "registry",
+            "zip_sha256": "d" * 64, "byte_length": 1,
+        }
+        registry = {
+            "events_path": "events.jsonl", "events_sha256": chain["events_sha256"],
+            "byte_length": len(events_raw), "event_count": chain["event_count"],
+            "head_event_hash": chain["head_event_hash"],
+        }
+        registrations = [{"experiment_id": experiment_id, "spec_sha256": experiment_id}]
+        identity = {
+            "source_identity": source, "artifact_identity": artifact,
+            "registry_identity": registry, "registration_inventory": registrations,
+        }
+        envelope = {
+            "schema": "lottery.experiment-source-history-import/v1",
+            **identity,
+            "attempt_inventory": derive_attempt_inventory(events_raw),
+            "source_registry_import_id": sha256(canonicalize(identity)),
+        }
+        result = verify_source_envelope(envelope, events_raw)
+        self.assertEqual(result["attempt_count"], 1)
+        self.assertEqual(result["registration_count"], 1)
+        envelope["attempt_inventory"][0]["terminal_status"] = "succeeded"
+        with self.assertRaisesRegex(SourceHistoryError, "attempt inventory"):
+            verify_source_envelope(envelope, events_raw)
+\n\n    def test_zip_rejects_symlinks(self):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
             info = zipfile.ZipInfo("link")
