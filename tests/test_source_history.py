@@ -232,6 +232,37 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         self.assertEqual(verified["attempt_count"], 1)
         self.assertEqual(verified["registration_object_sha256"][experiment_id], sha256(registration_raw))
 
+
+
+    def test_failed_attempt_receipt_bundle_is_reported_not_promoted(self):
+        from lottery.source_history import verify_lot065_receipts
+
+        attempt = {
+            "terminal_status": "runner_error",
+            "execution_id": "a" * 64,
+            "storage_receipts_sha256": None,
+            "output_files": None,
+        }
+        members = {
+            f"experiment-registry/storage-receipts/{'a' * 64}.json": b"{}",
+        }
+        result = verify_lot065_receipts(members, [attempt])
+        self.assertEqual(result["verified_successful_attempts"], 0)
+        self.assertEqual(result["verified_output_objects"], 0)
+        self.assertEqual(len(result["unreferenced_receipt_bundles"]), 1)
+
+    def test_successful_attempt_requires_lot065_bundle(self):
+        from lottery.source_history import verify_lot065_receipts
+
+        attempt = {
+            "terminal_status": "succeeded",
+            "execution_id": "a" * 64,
+            "storage_receipts_sha256": "b" * 64,
+            "output_files": ["run_manifest.json"],
+        }
+        with self.assertRaisesRegex(SourceHistoryError, "missing its LOT-065 receipt bundle"):
+            verify_lot065_receipts({}, [attempt])
+
     def test_zip_rejects_symlinks(self):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
