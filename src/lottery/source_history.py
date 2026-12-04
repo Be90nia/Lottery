@@ -352,6 +352,9 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
     derived = derive_attempt_inventory(events_raw)
     if envelope["attempt_inventory"] != derived:
         raise SourceHistoryError("attempt inventory differs from source event replay")
+    if (reconciliation["registry_event_count"] != chain["event_count"]
+            or reconciliation["registered_execution_attempt_count"] != len(derived)):
+        raise SourceHistoryError("source reconciliation counts differ from verified source registry history")
     identity = {
         "source_identity": source, "artifact_identity": artifact,
         "reconciliation_identity": reconciliation,
@@ -438,7 +441,7 @@ def verify_source_archive(
     source_identity = envelope["source_identity"]
     chain = verify_event_chain(members[events_path])
     attempt_inventory = derive_attempt_inventory(members[events_path])
-    if (report.get("schema") != "lottery.g3-execution-reconciliation/v1"
+    if (report.get("schema") != "lottery.experiment-execution-reconciliation/v1"
             or report.get("mode") != "read_only"
             or report.get("repository") != source_identity["repository"]
             or str(report.get("repository_id")) != str(source_identity["repository_id"])
