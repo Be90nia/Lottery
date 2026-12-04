@@ -19,6 +19,9 @@ from .execution_context import ExecutionContextError, validate_execution_context
 from .ledger_lock import ledger_lock
 from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
 from .storage import FileSystemObjectStore, StorageError
+from .source_history import (
+    SourceHistoryError, semantic_attempt_identity, verify_source_archive,
+)
 
 
 EXPERIMENT_SCHEMA = "lottery.experiment-preregistration/v1"
@@ -69,6 +72,13 @@ _EVENT_REQUIRED_FIELDS = {
         "experiment_id", "attempt_id", "terminal_status", "artifact_sha256",
         "result_sha256", "failure_code",
     },
+    "source_history_imported": {
+        "schema", "event_id", "event_type", "occurred_at_utc", "actor",
+        "experiment_id", "source_registry_import_id", "source_envelope_sha256",
+        "source_zip_sha256", "reconciliation_zip_sha256",
+        "attempt_inventory_sha256", "registration_inventory_sha256",
+        "attempt_count",
+    },
 }
 _EVENT_OPTIONAL_FIELDS = {
     "experiment_registered": set(),
@@ -85,6 +95,7 @@ _EVENT_OPTIONAL_FIELDS = {
         "source_artifact_id", "source_artifact_zip_sha256",
         "scientific_result_status", "confirmatory_eligible", "imported",
     },
+    "source_history_imported": set(),
 }
 
 
@@ -112,6 +123,17 @@ def _validate_event_body(body: dict[str, Any]) -> None:
     approval_hash = body.get("approval_sha256")
     if approval_hash is not None and not _is_sha(approval_hash):
         raise ExperimentRegistryError("experiment event approval digest is invalid")
+    if body.get("event_type") == "source_history_imported":
+        for field in (
+            "source_registry_import_id", "source_envelope_sha256", "source_zip_sha256",
+            "reconciliation_zip_sha256", "attempt_inventory_sha256",
+            "registration_inventory_sha256",
+        ):
+            if not _is_sha(body.get(field)):
+                raise ExperimentRegistryError(f"source-history import event {field} is malformed")
+        if type(body.get("attempt_count")) is not int or body["attempt_count"] < 1:
+            raise ExperimentRegistryError("source-history import attempt_count must be a positive integer")
+
 
 
 def _execution_binding_expectations(
