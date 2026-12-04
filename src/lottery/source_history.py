@@ -232,9 +232,11 @@ def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
         inventory.append({
             "experiment_id": key[0], "attempt_id": key[1],
             "config_sha256": start["config_sha256"],
+            "execution_context": context,
             "execution_id": (context or {}).get("execution_id"),
             "execution_context_sha256": sha256(canonicalize(context)) if context is not None else None,
             "producer_commit_sha": (context or {}).get("sha"),
+            "approval_sha256": start.get("approval_sha256"),
             "source_metadata_sha256": source_metadata_sha256,
             "source_verification_receipt_sha256": source_verification_sha256,
             "source_started_at_utc": terminal.get("source_started_at_utc") or start.get("source_started_at_utc") or start["occurred_at_utc"],
