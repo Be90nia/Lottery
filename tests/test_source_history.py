@@ -288,6 +288,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         identity = {
             "source_identity": source, "artifact_identity": artifact,
             "reconciliation_identity": reconciliation,
+            "github_verification": github_verification(source, artifact, reconciliation),
             "registry_identity": registry, "registration_inventory": registrations,
         }
         envelope = {
