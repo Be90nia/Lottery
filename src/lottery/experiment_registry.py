@@ -432,6 +432,52 @@ class ExperimentRegistry:
             raise ExperimentRegistryError("approval digest is malformed")
         return self.approvals / f"{approval_sha256}.json"
 
+    def _source_history_envelope_path(self, import_id: str) -> Path:
+        if not _is_sha(import_id):
+            raise ExperimentRegistryError("source registry import ID is malformed")
+        return self.source_history_envelopes / f"{import_id}.json"
+
+    def _source_history_archive_path(self, zip_sha256: str) -> Path:
+        if not _is_sha(zip_sha256):
+            raise ExperimentRegistryError("source archive digest is malformed")
+        return self.source_history_archives / f"{zip_sha256}.zip"
+
+    def _source_history_reconciliation_path(self, zip_sha256: str) -> Path:
+        if not _is_sha(zip_sha256):
+            raise ExperimentRegistryError("source reconciliation digest is malformed")
+        return self.source_history_reconciliations / f"{zip_sha256}.zip"
+
+    def _load_source_history_event(
+        self, event: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        import_id = event["source_registry_import_id"]
+        try:
+            envelope_raw = self._source_history_envelope_path(import_id).read_bytes()
+            source_zip = self._source_history_archive_path(event["source_zip_sha256"]).read_bytes()
+            reconciliation_zip = self._source_history_reconciliation_path(
+                event["reconciliation_zip_sha256"]
+            ).read_bytes()
+            envelope = parse_json_strict(envelope_raw)
+        except (OSError, ArtifactValidationError) as exc:
+            raise ExperimentRegistryError("source-history import references missing or invalid immutable evidence") from exc
+        if (not isinstance(envelope, dict) or canonicalize(envelope) != envelope_raw
+                or _sha(envelope_raw) != event["source_envelope_sha256"]
+                or _sha(source_zip) != event["source_zip_sha256"]
+                or _sha(reconciliation_zip) != event["reconciliation_zip_sha256"]):
+            raise ExperimentRegistryError("source-history import immutable object digest mismatch")
+        try:
+            verified = verify_source_archive(source_zip, envelope, reconciliation_zip)
+        except SourceHistoryError as exc:
+            raise ExperimentRegistryError("source-history import evidence failed independent replay verification") from exc
+        attempt_inventory = envelope["attempt_inventory"]
+        registration_inventory = envelope["registration_inventory"]
+        if (envelope["source_registry_import_id"] != import_id
+                or _sha(canonicalize(attempt_inventory)) != event["attempt_inventory_sha256"]
+                or _sha(canonicalize(registration_inventory)) != event["registration_inventory_sha256"]
+                or len(attempt_inventory) != event["attempt_count"]):
+            raise ExperimentRegistryError("source-history import event does not bind its exact envelope projection")
+        return envelope, verified
+
     def _read_events(self) -> list[dict[str, Any]]:
         if not self.events_path.exists():
             return []
