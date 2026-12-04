@@ -113,6 +113,7 @@ def source_history_fixture(
         "run_id": snapshot_run_id,
         "run_attempt": 1,
         "run_number": 1,
+        "event": context["event_name"],
         "ref": context["ref"],
         "sha": context["sha"],
         "run_url": f"https://github.com/{context['repository']}/actions/runs/{snapshot_run_id}",
@@ -206,10 +207,44 @@ def source_history_fixture(
         "registered_execution_attempt_count": 1,
         "mode": "read_only",
     }
+    run_meta = {
+        "id": source["run_id"], "run_attempt": source["run_attempt"],
+        "run_number": source["run_number"], "workflow_id": source["workflow_id"],
+        "path": source["workflow_path"], "event": source["event"],
+        "head_branch": source["ref"].removeprefix("refs/heads/"),
+        "head_sha": source["sha"], "status": "completed", "conclusion": "success",
+        "repository_id": source["repository_id"], "html_url": source["run_url"],
+    }
+    def artifact_meta(item):
+        return {
+            "id": item["artifact_id"], "name": item["artifact_name"],
+            "size_in_bytes": item["byte_length"], "digest": "sha256:" + item["zip_sha256"],
+            "expired": False, "workflow_run_id": source["run_id"],
+            "workflow_repository_id": source["repository_id"],
+            "workflow_head_branch": run_meta["head_branch"],
+            "workflow_head_sha": source["sha"],
+        }
+    primary_meta = artifact_meta(artifact_identity)
+    reconciliation_meta = artifact_meta(reconciliation_identity)
+    evaluator_job = {"id": 10, "name": "full-rolling-origin", "status": "completed", "conclusion": "success"}
+    reconciliation_job = {"id": 11, "name": "reconcile", "status": "completed", "conclusion": "success"}
+    metadata_body = {
+        "run": run_meta, "primary_artifact": primary_meta,
+        "reconciliation_artifact": reconciliation_meta,
+        "evaluator_job": evaluator_job, "reconciliation_job": reconciliation_job,
+    }
+    github_verification = {
+        "schema": "lottery.github-actions-source-verification/v1",
+        "verifier_id": "lottery.github-actions-api-metadata/v1",
+        "verified_at_utc": "2026-12-01T00:00:00+00:00",
+        **metadata_body,
+        "metadata_sha256": hashlib.sha256(canonicalize(metadata_body)).hexdigest(),
+    }
     identity = {
         "source_identity": source,
         "artifact_identity": artifact_identity,
         "reconciliation_identity": reconciliation_identity,
+        "github_verification": github_verification,
         "registry_identity": registry_identity,
         "registration_inventory": registrations,
     }
