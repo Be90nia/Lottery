@@ -379,6 +379,36 @@ def _validate_spec(spec: dict[str, Any]) -> None:
         raise ExperimentRegistryError("parent_experiment_id must be null or a content-addressed experiment ID")
 
 
+def _semantic_identity_from_registered_attempt(
+    experiment_id: str, attempt: dict[str, Any]
+) -> str:
+    context = attempt.get("execution_context")
+    committed = attempt.get("artifacts_committed")
+    projection = {
+        "experiment_id": experiment_id,
+        "attempt_id": attempt.get("attempt_id"),
+        "config_sha256": attempt.get("config_sha256"),
+        "execution_id": attempt.get("execution_id"),
+        "execution_context_sha256": _sha(canonicalize(context)) if context is not None else None,
+        "producer_commit_sha": (context or {}).get("sha"),
+        "source_metadata_sha256": attempt.get("source_metadata_sha256"),
+        "source_started_at_utc": attempt.get("source_started_at_utc") or attempt.get("started_at_utc"),
+        "source_terminal_at_utc": attempt.get("source_completed_at_utc") or attempt.get("finished_at_utc"),
+        "source_run_url": attempt.get("source_run_url") or (context or {}).get("run_url"),
+        "source_artifact_id": attempt.get("source_artifact_id"),
+        "source_artifact_zip_sha256": attempt.get("source_artifact_zip_sha256"),
+        "scientific_result_status": attempt.get("scientific_result_status"),
+        "confirmatory_eligible": attempt.get("confirmatory_eligible"),
+        "terminal_status": attempt.get("status"),
+        "failure_code": attempt.get("failure_code"),
+        "result_sha256": attempt.get("result_sha256"),
+        "artifact_sha256": attempt.get("artifact_sha256"),
+        "storage_receipts_sha256": attempt.get("storage_receipts_sha256"),
+        "output_files": committed.get("output_files") if committed else None,
+    }
+    return semantic_attempt_identity(projection)
+
+
 class ExperimentRegistry:
     """Append-only experiment and trial registry with immutable preregistrations."""
 
