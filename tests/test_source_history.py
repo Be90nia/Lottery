@@ -97,8 +97,9 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         second, _ = event("two", head)
         result = verify_prefix_extension(first, first + second)
         self.assertEqual(result["added_event_count"], 1)
+        unrelated, _ = event("unrelated", "0" * 64)
         with self.assertRaisesRegex(SourceHistoryError, "prefix"):
-            verify_prefix_extension(first, second)
+            verify_prefix_extension(first, unrelated)
 
     def test_zip_digest_length_and_member_content(self):
         stream = io.BytesIO()
@@ -168,7 +169,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             "repository": "owner/repo", "repository_id": 123,
             "workflow_id": 456, "workflow_path": ".github/workflows/test.yml",
             "run_id": 789, "run_attempt": 1, "run_number": 10,
-            "ref": "refs/heads/test", "sha": "c" * 40,
+            "event": "push", "ref": "refs/heads/test", "sha": "c" * 40,
             "run_url": "https://github.com/owner/repo/actions/runs/789",
         }
         artifact = {
@@ -293,7 +294,10 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         envelope = {
             "schema": "lottery.experiment-source-history-import/v1",
             **identity, "attempt_inventory": derive_attempt_inventory(events_raw),
-            "source_registry_import_id": sha256(canonicalize(identity)),
+            "source_registry_import_id": sha256(canonicalize({
+                key: value for key, value in identity.items()
+                if key != "github_verification"
+            })),
         }
         verified = verify_source_archive(zip_raw, envelope, recon_zip)
         self.assertEqual(verified["attempt_count"], 1)
