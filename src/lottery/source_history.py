@@ -301,7 +301,7 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         raise SourceHistoryError("source reconciliation identity has an invalid closed field set")
     verification = envelope["github_verification"]
     verification_fields = {
-        "schema", "verifier_id", "verified_at_utc", "run", "primary_artifact",
+        "schema", "verifier_id", "run", "primary_artifact",
         "reconciliation_artifact", "evaluator_job", "reconciliation_job", "metadata_sha256",
     }
     run_fields = {
@@ -319,12 +319,6 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
             or verification["verifier_id"] != "lottery.github-actions-api-metadata/v1"
             or not _is_sha(verification["metadata_sha256"])):
         raise SourceHistoryError("GitHub metadata verification receipt identity is malformed")
-    try:
-        verified_at = datetime.fromisoformat(verification["verified_at_utc"])
-    except (TypeError, ValueError) as exc:
-        raise SourceHistoryError("GitHub metadata verification timestamp is invalid") from exc
-    if verified_at.tzinfo is None or verified_at.utcoffset().total_seconds() != 0:
-        raise SourceHistoryError("GitHub metadata verification timestamp must be explicit UTC")
     run_meta = verification["run"]
     primary_meta = verification["primary_artifact"]
     reconciliation_meta = verification["reconciliation_artifact"]
