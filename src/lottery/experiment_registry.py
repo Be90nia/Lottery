@@ -703,6 +703,7 @@ class ExperimentRegistry:
         events = self._read_events()
         experiments: dict[str, dict[str, Any]] = {}
         execution_ids: dict[str, tuple[str, str]] = {}
+        imported_histories: dict[str, dict[str, Any]] = {}
         for event in events:
             experiment_id = event.get("experiment_id")
             if event.get("event_type") == "experiment_registered":
@@ -913,9 +914,17 @@ class ExperimentRegistry:
                     "confirmatory_eligible": event.get("confirmatory_eligible"),
                     "imported": event.get("imported", False),
                 })
+            elif event.get("event_type") == "source_history_imported":
+                self._apply_source_history_import(
+                    event, experiments, execution_ids, imported_histories
+                )
             else:
                 raise ExperimentRegistryError("unknown experiment event type")
-        return {"experiments": experiments, "event_count": len(events)}
+        return {
+            "experiments": experiments,
+            "imported_histories": imported_histories,
+            "event_count": len(events),
+        }
 
     def snapshot(self) -> dict[str, Any]:
         with ledger_lock(self.events_path):
