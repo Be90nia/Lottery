@@ -503,3 +503,25 @@ def verify_lot065_receipts(
         "verified_output_objects": verified_objects,
         "unreferenced_receipt_bundles": sorted(all_bundles - referenced_bundles),
     }
+
+
+def semantic_attempt_identity(attempt: dict[str, Any]) -> str:
+    """Hash source-attempt semantics while excluding verifier-receipt instance IDs.
+
+    A second independent verification of identical source bytes creates a new
+    verification receipt, not a new historical trial. The receipt digest stays
+    in the envelope for audit, but is intentionally not part of this key.
+    """
+    fields = (
+        "experiment_id", "attempt_id", "config_sha256", "execution_id",
+        "execution_context_sha256", "producer_commit_sha",
+        "source_metadata_sha256", "source_started_at_utc", "source_terminal_at_utc",
+        "source_run_url", "source_artifact_id", "source_artifact_zip_sha256",
+        "scientific_result_status", "confirmatory_eligible", "terminal_status",
+        "failure_code", "result_sha256", "artifact_sha256", "storage_receipts_sha256",
+        "output_files",
+    )
+    if not isinstance(attempt, dict) or any(field not in attempt for field in fields):
+        raise SourceHistoryError("attempt inventory is missing semantic identity fields")
+    semantic = {field: attempt[field] for field in fields}
+    return sha256(canonicalize(semantic))
