@@ -403,5 +403,81 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             _verify_reconciliation_report_shape(malformed, reconciliation, source, chain, 1)
 
 
+    def test_reconciliation_findings_are_recomputed_from_attempt_and_receipt_state(self):
+        from lottery.source_history import verify_reconciliation_findings_projection
+
+        legacy = "1bf59f4c23f8082eb9289d3ae8ae3603312ebe05"
+        attempts = [
+            {
+                "experiment_id": "a" * 64, "attempt_id": "failed-legacy",
+                "execution_context": {"run_id": 100, "run_attempt": 1},
+                "execution_id": "b" * 64, "producer_commit_sha": legacy,
+                "terminal_status": "runner_error", "failure_code": "ExperimentRegistryError",
+                "artifact_commit_event_id": None,
+            },
+            {
+                "experiment_id": "a" * 64, "attempt_id": "failed-modern",
+                "execution_context": {"run_id": 101, "run_attempt": 1},
+                "execution_id": "c" * 64, "producer_commit_sha": "d" * 40,
+                "terminal_status": "runner_error", "failure_code": "timeout",
+                "artifact_commit_event_id": None,
+            },
+            {
+                "experiment_id": "a" * 64, "attempt_id": "historical",
+                "execution_context": {"run_id": 102, "run_attempt": 1},
+                "execution_id": "e" * 64, "producer_commit_sha": "f" * 40,
+                "terminal_status": "completed_uncommitted", "failure_code": None,
+                "artifact_commit_event_id": None,
+            },
+        ]
+        unbound = [{
+            "code": "workflow_run_without_registry_binding", "severity": "warning",
+            "run_id": 999, "run_attempt": 1, "head_sha": "1" * 40,
+            "html_url": "https://github.com/owner/repo/actions/runs/999",
+            "status": "completed", "conclusion": "cancelled",
+        }]
+        findings = unbound + [
+            {
+                "code": "storage_bundle_for_failed_execution", "severity": "warning",
+                "experiment_id": "a" * 64, "attempt_id": "failed-legacy",
+                "run_id": 100, "run_attempt": 1, "execution_id": "b" * 64,
+                "registry_status": "runner_error", "failure_code": "ExperimentRegistryError",
+            },
+            {
+                "code": "legacy_first_g3_run_missing_artifact_commit_event", "severity": "warning",
+                "experiment_id": "a" * 64, "attempt_id": "failed-legacy",
+                "run_id": 100, "run_attempt": 1, "execution_id": "b" * 64,
+                "registry_status": "runner_error",
+            },
+            {
+                "code": "execution_missing_artifact_commit_event", "severity": "warning",
+                "experiment_id": "a" * 64, "attempt_id": "failed-modern",
+                "run_id": 101, "run_attempt": 1, "execution_id": "c" * 64,
+                "registry_status": "runner_error",
+            },
+            {
+                "code": "historical_execution_not_durably_committed", "severity": "warning",
+                "experiment_id": "a" * 64, "attempt_id": "historical",
+                "run_id": 102, "run_attempt": 1,
+            },
+        ]
+        report = {
+            "workflow_run_count_scanned": 4,
+            "findings": findings,
+        }
+        result = verify_reconciliation_findings_projection(
+            report, attempts,
+            ["experiment-registry/storage-receipts/" + "b" * 64 + ".json"],
+        )
+        self.assertEqual(result, unbound)
+
+        tampered = dict(report, findings=findings[:-1])
+        with self.assertRaisesRegex(SourceHistoryError, "findings differ"):
+            verify_reconciliation_findings_projection(
+                tampered, attempts,
+                ["experiment-registry/storage-receipts/" + "b" * 64 + ".json"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
