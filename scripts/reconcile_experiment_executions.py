@@ -364,6 +364,58 @@ def reconcile(
                     experiment_id=binding["experiment_id"],
                 ))
 
+    # Imported source-history archives carry their own independently verified
+    # LOT-065 receipt chains. Their failed-attempt bundles remain visible as
+    # uncommitted evidence, but are not expected in the destination object store.
+    for history in snapshot.get("imported_histories", {}).values():
+        for bundle_path in history.get("unreferenced_receipt_bundles", []):
+            execution_id = Path(bundle_path).stem
+            bindings = attempts_by_execution.get(execution_id, [])
+            if len(bindings) != 1:
+                findings.append(_finding(
+                    "source_history_unreferenced_storage_bundle", "warning",
+                    source_registry_import_id=history["source_registry_import_id"],
+                    execution_id=execution_id,
+                    matching_attempt_count=len(bindings),
+                ))
+                continue
+            binding = bindings[0]
+            attempt = binding["attempt"]
+            if attempt["status"] in {"runner_error", "cancelled", "abandoned"}:
+                legacy_first_producer = (
+                    attempt.get("execution_context", {}).get("sha")
+                    == "1bf59f4c23f8082eb9289d3ae8ae3603312ebe05"
+                )
+                if attempt.get("artifacts_committed") is None:
+                    findings.append(_finding(
+                        "legacy_first_g3_run_missing_artifact_commit_event"
+                        if legacy_first_producer else "execution_missing_artifact_commit_event",
+                        "warning",
+                        execution_id=execution_id,
+                        run_id=attempt["execution_context"]["run_id"],
+                        attempt_id=attempt["attempt_id"],
+                        registry_status=attempt["status"],
+                        experiment_id=binding["experiment_id"],
+                    ))
+                findings.append(_finding(
+                    "storage_bundle_for_failed_execution", "warning",
+                    execution_id=execution_id,
+                    run_id=attempt["execution_context"]["run_id"],
+                    attempt_id=attempt["attempt_id"],
+                    registry_status=attempt["status"],
+                    failure_code=attempt.get("failure_code"),
+                    experiment_id=binding["experiment_id"],
+                    source_registry_import_id=history["source_registry_import_id"],
+                ))
+            else:
+                findings.append(_finding(
+                    "source_history_unreferenced_storage_bundle", "warning",
+                    source_registry_import_id=history["source_registry_import_id"],
+                    execution_id=execution_id,
+                    attempt_id=attempt["attempt_id"],
+                    registry_status=attempt["status"],
+                ))
+
     # A crash after LOT-065 commit/pointer publication but before the
     # execution receipt bundle must not leave an apparently healthy orphan.
     if store.operations.exists():
@@ -436,6 +488,21 @@ def reconcile(
         "registered_execution_attempt_count": sum(len(items) for items in attempts_by_run.values()),
         "workflow_run_count_scanned": len(workflow_runs),
         "finding_count": len(findings),
+        "source_history_imports": [
+            {
+                "source_registry_import_id": item["source_registry_import_id"],
+                "source_envelope_sha256": item["source_envelope_sha256"],
+                "source_zip_sha256": item["source_zip_sha256"],
+                "reconciliation_zip_sha256": item["reconciliation_zip_sha256"],
+                "source_events_sha256": item["source_events_sha256"],
+                "attempt_count": item["attempt_count"],
+                "newly_imported_attempt_count": item["newly_imported_attempt_count"],
+                "deduplicated_attempt_count": item["deduplicated_attempt_count"],
+                "verified_successful_attempt_count": item["verified_successful_attempt_count"],
+                "unreferenced_receipt_bundle_count": len(item["unreferenced_receipt_bundles"]),
+            }
+            for item in snapshot.get("imported_histories", {}).values()
+        ],
         "findings": findings,
     }
 
