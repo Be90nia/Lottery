@@ -162,7 +162,77 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         envelope["attempt_inventory"][0]["terminal_status"] = "succeeded"
         with self.assertRaisesRegex(SourceHistoryError, "attempt inventory"):
             verify_source_envelope(envelope, events_raw)
-\n\n    def test_zip_rejects_symlinks(self):
+\n\n
+
+    def test_source_archive_verifies_registration_bytes_and_zip_transport(self):
+        import hashlib
+        from lottery.source_history import verify_source_archive
+        from lottery.subset_model.artifact import parse_json_strict
+
+        spec = {"schema": "test-spec/v1", "name": "immutable"}
+        experiment_id = sha256(canonicalize(spec))
+        registration = {
+            "schema": "lottery.experiment-registration/v1",
+            "experiment_id": experiment_id,
+            "spec_sha256": experiment_id,
+            "spec": spec,
+            "approval_sha256": None,
+        }
+        registration_raw = canonicalize(registration)
+
+        def add(lines, body):
+            previous = parse_json_strict(lines[-1])["event_hash"] if lines else "0" * 64
+            body = {**body, "prev_event_hash": previous}
+            digest = sha256(canonicalize(body))
+            lines.append(canonicalize({**body, "event_hash": digest}) + b"\\n")
+
+        common = {
+            "schema": "lottery.experiment-event/v1",
+            "occurred_at_utc": "2026-12-01T00:00:00+00:00",
+            "actor": "test",
+            "experiment_id": experiment_id,
+        }
+        lines = []
+        add(lines, {**common, "event_id": "registered", "event_type": "experiment_registered", "approval_sha256": None})
+        add(lines, {**common, "event_id": "started", "event_type": "trial_started", "attempt_id": "a1", "config_sha256": "b" * 64, "execution_context": None})
+        add(lines, {**common, "event_id": "finished", "event_type": "trial_finished", "attempt_id": "a1", "terminal_status": "runner_error", "artifact_sha256": None, "result_sha256": None, "failure_code": "runner_error", "execution_id": None})
+        events_raw = b"".join(lines)
+        chain = verify_event_chain(events_raw)
+        source = {
+            "repository": "owner/repo", "repository_id": 1, "workflow_id": 2,
+            "workflow_path": ".github/workflows/test.yml", "run_id": 3,
+            "run_attempt": 1, "run_number": 4, "ref": "refs/heads/test",
+            "sha": "c" * 40, "run_url": "https://github.com/owner/repo/actions/runs/3",
+        }
+        registry = {
+            "events_path": "events.jsonl", "events_sha256": chain["events_sha256"],
+            "byte_length": len(events_raw), "event_count": chain["event_count"],
+            "head_event_hash": chain["head_event_hash"],
+        }
+        registrations = [{"experiment_id": experiment_id, "spec_sha256": experiment_id}]
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("experiment-registry/events.jsonl", events_raw)
+            archive.writestr(f"experiment-registry/registrations/{experiment_id}.json", registration_raw)
+        zip_raw = stream.getvalue()
+        artifact = {
+            "artifact_id": 5, "artifact_name": "source",
+            "zip_sha256": sha256(zip_raw), "byte_length": len(zip_raw),
+        }
+        identity = {
+            "source_identity": source, "artifact_identity": artifact,
+            "registry_identity": registry, "registration_inventory": registrations,
+        }
+        envelope = {
+            "schema": "lottery.experiment-source-history-import/v1",
+            **identity, "attempt_inventory": derive_attempt_inventory(events_raw),
+            "source_registry_import_id": sha256(canonicalize(identity)),
+        }
+        verified = verify_source_archive(zip_raw, envelope)
+        self.assertEqual(verified["attempt_count"], 1)
+        self.assertEqual(verified["registration_object_sha256"][experiment_id], sha256(registration_raw))
+
+    def test_zip_rejects_symlinks(self):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
             info = zipfile.ZipInfo("link")
