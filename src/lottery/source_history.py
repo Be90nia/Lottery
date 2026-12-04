@@ -108,9 +108,46 @@ def verify_event_chain(raw: bytes) -> dict[str, Any]:
         if not isinstance(event, dict) or canonicalize(event) != line:
             raise SourceHistoryError(f"source event line {number} is not canonical JSON")
         event_id = event.get("event_id")
+        event_type = event.get("event_type")
+        required_fields = {
+            "experiment_registered": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "approval_sha256"},
+            "trial_started": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "attempt_id", "config_sha256"},
+            "artifacts_committed": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "attempt_id", "execution_id", "storage_receipts_sha256", "result_sha256", "artifact_sha256", "output_files"},
+            "trial_finished": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "attempt_id", "terminal_status", "artifact_sha256", "result_sha256", "failure_code"},
+        }
+        optional_fields = {
+            "experiment_registered": set(),
+            "trial_started": {"execution_context", "approval_sha256", "source_metadata_sha256", "source_verification_receipt_sha256", "source_started_at_utc", "source_run_url", "imported"},
+            "artifacts_committed": set(),
+            "trial_finished": {"execution_id", "approval_sha256", "storage_receipts_sha256", "source_metadata_sha256", "source_verification_receipt_sha256", "source_started_at_utc", "source_completed_at_utc", "source_run_url", "source_artifact_id", "source_artifact_zip_sha256", "scientific_result_status", "confirmatory_eligible", "imported"},
+        }
+        required = required_fields.get(event_type)
+        optional = optional_fields.get(event_type)
         if (event.get("schema") != "lottery.experiment-event/v1"
-                or not isinstance(event_id, str) or not event_id or event_id in seen):
-            raise SourceHistoryError(f"source event line {number} has an invalid or duplicate identity")
+                or not isinstance(event_id, str) or not event_id or event_id in seen
+                or required is None or optional is None
+                or not required <= set(event) or set(event) - required - optional
+                or not isinstance(event.get("actor"), str) or not event["actor"]
+                or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("experiment_id", "")))):
+            raise SourceHistoryError(f"source event line {number} has an invalid closed schema or duplicate identity")
+        if event_type == "trial_started" and (
+            not isinstance(event.get("attempt_id"), str) or not event["attempt_id"]
+            or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("config_sha256", "")))
+        ):
+            raise SourceHistoryError(f"source trial-start event identity is invalid at line {number}")
+        if event_type == "trial_finished" and event.get("terminal_status") not in {
+            "succeeded", "completed_uncommitted", "fit_failed", "invalid_artifact",
+            "runner_error", "timeout", "cancelled", "abandoned",
+        }:
+            raise SourceHistoryError(f"source terminal status is invalid at line {number}")
+        if event_type == "artifacts_committed" and (
+            not re.fullmatch(r"[0-9a-f]{64}", str(event.get("storage_receipts_sha256", "")))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("execution_id", "")))
+            or not isinstance(event.get("output_files"), list)
+            or not event["output_files"]
+            or event["output_files"] != sorted(set(event["output_files"]))
+        ):
+            raise SourceHistoryError(f"source artifact-commit event identity is invalid at line {number}")
         if event.get("prev_event_hash") != previous:
             raise SourceHistoryError(f"source event hash chain failed at line {number}")
         event_hash = event.get("event_hash")
