@@ -484,6 +484,42 @@ def verify_registration_objects(
     return verified
 
 
+def _verify_reconciliation_report_shape(
+    report: Any,
+    reconciliation_identity: dict[str, Any],
+    source_identity: dict[str, Any],
+    chain: dict[str, Any],
+    attempt_count: int,
+) -> None:
+    """Validate the archived read-only report's closed structural invariants.
+
+    This is intentionally not described as a reproduction of the historical
+    live-Actions findings: those API observations were not all snapshotted.
+    """
+    if not isinstance(report, dict):
+        raise SourceHistoryError("source reconciliation report must be a JSON object")
+    findings = report.get("findings")
+    finding_count = report.get("finding_count")
+    if (not isinstance(findings, list) or type(finding_count) is not int
+            or finding_count < 0 or finding_count != len(findings)
+            or finding_count != reconciliation_identity["finding_count"]):
+        raise SourceHistoryError("source reconciliation finding count differs from its findings inventory")
+    for finding in findings:
+        if (not isinstance(finding, dict)
+                or not isinstance(finding.get("code"), str) or not finding["code"]
+                or finding.get("severity") not in ("error", "warning")):
+            raise SourceHistoryError("source reconciliation findings contain an invalid code/severity record")
+    if (report.get("schema") != "lottery.experiment-execution-reconciliation/v1"
+            or report.get("mode") != "read_only"
+            or report.get("repository") != source_identity["repository"]
+            or str(report.get("repository_id")) != str(source_identity["repository_id"])
+            or report.get("workflow_id") != source_identity["workflow_id"]
+            or report.get("workflow_path") != source_identity["workflow_path"]
+            or report.get("registry_event_count") != chain["event_count"]
+            or report.get("registered_execution_attempt_count") != attempt_count):
+        raise SourceHistoryError("source reconciliation report does not reconcile to the source registry identity")
+
+
 def verify_source_archive(
     raw: bytes, envelope: dict[str, Any], reconciliation_raw: bytes | None = None
 ) -> dict[str, Any]:
@@ -528,16 +564,9 @@ def verify_source_archive(
     source_identity = envelope["source_identity"]
     chain = verify_event_chain(members[events_path])
     attempt_inventory = derive_attempt_inventory(members[events_path])
-    if (report.get("schema") != "lottery.experiment-execution-reconciliation/v1"
-            or report.get("mode") != "read_only"
-            or report.get("repository") != source_identity["repository"]
-            or str(report.get("repository_id")) != str(source_identity["repository_id"])
-            or report.get("workflow_id") != source_identity["workflow_id"]
-            or report.get("workflow_path") != source_identity["workflow_path"]
-            or report.get("registry_event_count") != chain["event_count"]
-            or report.get("registered_execution_attempt_count") != len(attempt_inventory)
-            or report.get("finding_count") != reconciliation_identity["finding_count"]):
-        raise SourceHistoryError("source reconciliation report does not reconcile to the source registry identity")
+    _verify_reconciliation_report_shape(
+        report, reconciliation_identity, source_identity, chain, len(attempt_inventory)
+    )
     result = verify_source_envelope(envelope, members[events_path])
     result["registration_object_sha256"] = registration_digests
     result["reconciliation_report_sha256"] = reconciliation_identity["report_sha256"]
