@@ -101,7 +101,7 @@ def budgeted_experiment_spec():
 def source_history_fixture(
     registry, experiment_id, spec, context, *,
     failure_code="runner_crash", snapshot_run_id=None, artifact_id=100,
-    archive_marker="source",
+    archive_marker="source", snapshot_branch=None,
 ):
     """Build a tiny immutable source ZIP + separate read-only reconciliation ZIP."""
     snapshot_run_id = snapshot_run_id or context["run_id"]
@@ -114,7 +114,7 @@ def source_history_fixture(
         "run_attempt": 1,
         "run_number": 1,
         "event": context["event_name"],
-        "ref": context["ref"],
+        "ref": f"refs/heads/{snapshot_branch}" if snapshot_branch else context["ref"],
         "sha": context["sha"],
         "run_url": f"https://github.com/{context['repository']}/actions/runs/{snapshot_run_id}",
     }
@@ -1194,6 +1194,7 @@ class ExperimentRegistryTests(unittest.TestCase):
             self.registry, registered["experiment_id"], spec, context,
             failure_code="different_failure", snapshot_run_id=context["run_id"] + 1,
             artifact_id=301, archive_marker="conflict",
+            snapshot_branch="feat/other-source-snapshot",
         )
         with self.assertRaisesRegex(ExperimentRegistryError, "conflicts with existing immutable history"):
             self.registry.import_source_history(
