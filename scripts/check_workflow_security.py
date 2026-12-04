@@ -124,7 +124,7 @@ def main() -> int:
                     elif permission_match.group(2) == "actions" and not (
                         path.name in (
                             "subset-research.yml", "g3-historical-import.yml",
-                            "g3-evidence-reconciliation.yml",
+                            "g3-evidence-reconciliation.yml", "g3-source-history-import.yml",
                         ) and indent == 4
                     ):
                         errors.append(
