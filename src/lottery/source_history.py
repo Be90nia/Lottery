@@ -355,4 +355,151 @@ def verify_source_archive(raw: bytes, envelope: dict[str, Any]) -> dict[str, Any
     )
     result = verify_source_envelope(envelope, members[events_path])
     result["registration_object_sha256"] = registration_digests
+    result["lot065_receipt_audit"] = verify_lot065_receipts(members, envelope["attempt_inventory"])
     return result
+
+
+def verify_lot065_receipts(
+    members: dict[str, bytes], attempt_inventory: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Independently verify successful attempts' immutable LOT-065 receipt chains.
+
+    Receipt bundles left by failed attempts are reported as uncommitted evidence;
+    they are never upgraded to success or modified.
+    """
+    referenced_bundles: set[str] = set()
+    verified_objects = 0
+    verified_attempts = 0
+    for attempt in attempt_inventory:
+        if attempt["terminal_status"] != "succeeded":
+            continue
+        execution_id = attempt.get("execution_id")
+        if not isinstance(execution_id, str) or not re.fullmatch(r"[0-9a-f]{64}", execution_id):
+            raise SourceHistoryError("successful attempt lacks a valid execution ID")
+        bundle_path = f"experiment-registry/storage-receipts/{execution_id}.json"
+        if bundle_path not in members:
+            raise SourceHistoryError("successful attempt is missing its LOT-065 receipt bundle")
+        referenced_bundles.add(bundle_path)
+        bundle_raw = members[bundle_path]
+        if sha256(bundle_raw) != attempt.get("storage_receipts_sha256"):
+            raise SourceHistoryError("successful attempt LOT-065 receipt bundle digest mismatch")
+        try:
+            bundle = parse_json_strict(bundle_raw)
+        except ArtifactValidationError as exc:
+            raise SourceHistoryError("LOT-065 receipt bundle contains invalid JSON") from exc
+        if not isinstance(bundle, dict) or not bundle or canonicalize(bundle) != bundle_raw:
+            raise SourceHistoryError("LOT-065 receipt bundle must be a non-empty canonical object")
+        if attempt.get("output_files") != sorted(bundle):
+            raise SourceHistoryError("LOT-065 receipt bundle output coverage differs from artifact commit event")
+        for filename, receipt in bundle.items():
+            fields = {
+                "byte_length", "commit_receipt_sha256", "content_sha256", "operation_id",
+                "pointer_name", "publication_receipt_sha256", "read_back_verified",
+                "stage_manifest_sha256", "validation_receipt_sha256",
+            }
+            if (not isinstance(filename, str) or PurePosixPath(filename).name != filename
+                    or not isinstance(receipt, dict) or set(receipt) != fields
+                    or receipt.get("read_back_verified") is not True
+                    or type(receipt.get("byte_length")) is not int or receipt["byte_length"] < 0):
+                raise SourceHistoryError("LOT-065 output receipt has an invalid closed field set")
+            for field in (
+                "commit_receipt_sha256", "content_sha256", "stage_manifest_sha256",
+                "validation_receipt_sha256", "publication_receipt_sha256",
+            ):
+                if not re.fullmatch(r"[0-9a-f]{64}", str(receipt.get(field, ""))):
+                    raise SourceHistoryError(f"LOT-065 output receipt {field} is malformed")
+            operation_id = receipt.get("operation_id")
+            pointer_name = receipt.get("pointer_name")
+            if (not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{64}", operation_id)
+                    or not isinstance(pointer_name, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", pointer_name)):
+                raise SourceHistoryError("LOT-065 operation or pointer identity is malformed")
+            base = "experiment-storage/"
+            paths = {
+                "stage": f"{base}operations/{operation_id}.json",
+                "validation": f"{base}validations/{operation_id}.json",
+                "commit": f"{base}commits/{operation_id}.json",
+                "publication": f"{base}publications/{pointer_name}.{operation_id}.json",
+                "pointer": f"{base}pointers/{pointer_name}.json",
+            }
+            if any(path not in members for path in paths.values()):
+                raise SourceHistoryError("LOT-065 receipt chain is missing an immutable stage/validation/commit/publication/pointer object")
+            raw_stage = members[paths["stage"]]
+            raw_validation = members[paths["validation"]]
+            raw_commit = members[paths["commit"]]
+            raw_publication = members[paths["publication"]]
+            raw_pointer = members[paths["pointer"]]
+            if (sha256(raw_stage) != receipt["stage_manifest_sha256"]
+                    or sha256(raw_validation) != receipt["validation_receipt_sha256"]
+                    or sha256(raw_commit) != receipt["commit_receipt_sha256"]
+                    or sha256(raw_publication) != receipt["publication_receipt_sha256"]):
+                raise SourceHistoryError("LOT-065 immutable receipt digest mismatch")
+            try:
+                stage, validation, commit, publication, pointer = (
+                    parse_json_strict(raw_stage), parse_json_strict(raw_validation),
+                    parse_json_strict(raw_commit), parse_json_strict(raw_publication),
+                    parse_json_strict(raw_pointer),
+                )
+            except ArtifactValidationError as exc:
+                raise SourceHistoryError("LOT-065 immutable receipt contains invalid JSON") from exc
+            if any(canonicalize(obj) != raw for obj, raw in (
+                (stage, raw_stage), (validation, raw_validation), (commit, raw_commit),
+                (publication, raw_publication), (pointer, raw_pointer),
+            )):
+                raise SourceHistoryError("LOT-065 immutable receipt is not canonical JSON")
+            content_hash = receipt["content_sha256"]
+            byte_length = receipt["byte_length"]
+            if (stage.get("schema") != "lottery.storage-stage/v1"
+                    or stage.get("operation_id") != operation_id
+                    or stage.get("content_sha256") != content_hash
+                    or stage.get("byte_length") != byte_length
+                    or stage.get("execution_id") != execution_id
+                    or stage.get("producer_commit") != attempt.get("producer_commit_sha")):
+                raise SourceHistoryError("LOT-065 stage manifest does not bind the exact execution/output")
+            if (validation.get("schema") != "lottery.storage-validation/v1"
+                    or validation.get("operation_id") != operation_id
+                    or validation.get("content_sha256") != content_hash
+                    or validation.get("byte_length") != byte_length
+                    or validation.get("validated") is not True
+                    or validation.get("validation_mode") != "semantic"):
+                raise SourceHistoryError("LOT-065 semantic validation receipt is missing or mismatched")
+            if (commit.get("schema") != "lottery.storage-commit/v1"
+                    or commit.get("operation_id") != operation_id
+                    or commit.get("content_sha256") != content_hash
+                    or commit.get("byte_length") != byte_length
+                    or commit.get("committed") is not True
+                    or commit.get("stage_manifest_sha256") != sha256(raw_stage)
+                    or commit.get("validation_receipt_sha256") != sha256(raw_validation)):
+                raise SourceHistoryError("LOT-065 commit receipt does not bind the verified stage and validation")
+            object_key = commit.get("object_key")
+            expected_key = f"objects/sha256/{content_hash[:2]}/{content_hash}.bin"
+            if object_key != expected_key:
+                raise SourceHistoryError("LOT-065 commit object key is not content-addressed")
+            object_path = base + object_key
+            if object_path not in members:
+                raise SourceHistoryError("LOT-065 committed content object is missing")
+            object_raw = members[object_path]
+            if len(object_raw) != byte_length or sha256(object_raw) != content_hash:
+                raise SourceHistoryError("LOT-065 committed object read-back digest or length mismatch")
+            if (publication.get("schema") != "lottery.storage-publication/v1"
+                    or publication.get("operation_id") != operation_id
+                    or publication.get("pointer_name") != pointer_name
+                    or publication.get("object_sha256") != content_hash):
+                raise SourceHistoryError("LOT-065 publication receipt does not bind the committed object")
+            if (pointer.get("schema") != "lottery.storage-pointer/v1"
+                    or pointer.get("name") != pointer_name
+                    or pointer.get("last_operation_id") != operation_id
+                    or pointer.get("object_sha256") != content_hash
+                    or pointer.get("commit_receipt_sha256") != sha256(raw_commit)):
+                raise SourceHistoryError("LOT-065 published pointer does not resolve to the exact commit receipt")
+            verified_objects += 1
+        verified_attempts += 1
+    all_bundles = {
+        name for name in members
+        if name.startswith("experiment-registry/storage-receipts/") and name.endswith(".json")
+    }
+    return {
+        "verified_successful_attempts": verified_attempts,
+        "verified_output_objects": verified_objects,
+        "unreferenced_receipt_bundles": sorted(all_bundles - referenced_bundles),
+    }
