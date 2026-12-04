@@ -267,7 +267,7 @@ def _verify_destination_base(token: str, registry_root: Path, import_id: str | N
             or _sha(registration_raw) != PARENT_REGISTRATION_SHA256
             or PARENT_EXPERIMENT_ID not in snapshot["experiments"]):
         raise ValueError("restored G3-02 parent registration differs from the audited destination artifact")
-    if import_id not in snapshot.get("imported_histories", {}):
+    if import_id is not None and import_id not in snapshot.get("imported_histories", {}):
         if (len(events_raw) != DESTINATION_EVENTS_SIZE
                 or _sha(events_raw) != DESTINATION_EVENTS_SHA256
                 or snapshot["event_count"] != 7):
