@@ -127,12 +127,12 @@ def verify_event_chain(raw: bytes) -> dict[str, Any]:
         }
         required = required_fields.get(event_type)
         optional = optional_fields.get(event_type)
-        if (event.get("schema") != "lottery.experiment-event/v1"
+        if (payload.get("schema") != "lottery.experiment-event/v1"
                 or not isinstance(event_id, str) or not event_id or event_id in seen
                 or required is None or optional is None
-                or not required <= set(event) or set(event) - required - optional
-                or not isinstance(event.get("actor"), str) or not event["actor"]
-                or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("experiment_id", "")))):
+                or not required <= set(payload) or set(payload) - required - optional
+                or not isinstance(payload.get("actor"), str) or not payload["actor"]
+                or not re.fullmatch(r"[0-9a-f]{64}", str(payload.get("experiment_id", "")))):
             raise SourceHistoryError(f"source event line {number} has an invalid closed schema or duplicate identity")
         if event_type == "trial_started" and (
             not isinstance(payload.get("attempt_id"), str) or not payload["attempt_id"]
