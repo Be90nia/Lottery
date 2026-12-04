@@ -33,6 +33,42 @@ def event(event_id: str, previous: str, occurred: str = "2026-12-01T00:00:00+00:
     return canonicalize({**body, "event_hash": digest}) + b"\n", digest
 
 
+
+
+def github_verification(source, artifact, reconciliation):
+    run = {
+        "id": source["run_id"], "run_attempt": source["run_attempt"],
+        "run_number": source["run_number"], "workflow_id": source["workflow_id"],
+        "path": source["workflow_path"], "event": source["event"],
+        "head_branch": source["ref"].removeprefix("refs/heads/"),
+        "head_sha": source["sha"], "status": "completed", "conclusion": "success",
+        "repository_id": source["repository_id"], "html_url": source["run_url"],
+    }
+    def artifact_metadata(item):
+        return {
+            "id": item["artifact_id"], "name": item["artifact_name"],
+            "size_in_bytes": item["byte_length"], "digest": "sha256:" + item["zip_sha256"],
+            "expired": False, "workflow_run_id": source["run_id"],
+            "workflow_repository_id": source["repository_id"],
+            "workflow_head_branch": run["head_branch"],
+            "workflow_head_sha": source["sha"],
+        }
+    primary = artifact_metadata(artifact)
+    recon = artifact_metadata(reconciliation)
+    evaluator = {"id": 10, "name": "full-rolling-origin", "status": "completed", "conclusion": "success"}
+    reconcile = {"id": 11, "name": "reconcile", "status": "completed", "conclusion": "success"}
+    metadata_body = {
+        "run": run, "primary_artifact": primary, "reconciliation_artifact": recon,
+        "evaluator_job": evaluator, "reconciliation_job": reconcile,
+    }
+    return {
+        "schema": "lottery.github-actions-source-verification/v1",
+        "verifier_id": "lottery.github-actions-api-metadata/v1",
+        "verified_at_utc": "2026-12-01T00:00:00+00:00",
+        **metadata_body,
+        "metadata_sha256": sha256(canonicalize(metadata_body)),
+    }
+
 class SourceHistoryVerificationTests(unittest.TestCase):
     def test_verifies_canonical_hash_chained_jsonl(self):
         first, head = event("one", "0" * 64)
@@ -157,6 +193,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         identity = {
             "source_identity": source, "artifact_identity": artifact,
             "reconciliation_identity": reconciliation,
+            "github_verification": github_verification(source, artifact, reconciliation),
             "registry_identity": registry, "registration_inventory": registrations,
         }
         envelope = {
@@ -210,8 +247,8 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         source = {
             "repository": "owner/repo", "repository_id": 1, "workflow_id": 2,
             "workflow_path": ".github/workflows/test.yml", "run_id": 3,
-            "run_attempt": 1, "run_number": 4, "ref": "refs/heads/test",
-            "sha": "c" * 40, "run_url": "https://github.com/owner/repo/actions/runs/3",
+            "run_attempt": 1, "run_number": 4, "event": "push",
+            "ref": "refs/heads/test", "sha": "c" * 40, "run_url": "https://github.com/owner/repo/actions/runs/3",
         }
         registry = {
             "events_path": "events.jsonl", "events_sha256": chain["events_sha256"],
