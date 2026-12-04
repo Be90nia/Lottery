@@ -567,12 +567,12 @@ def verify_reconciliation_findings_projection(
             "experiment_id": attempt["experiment_id"],
             "attempt_id": attempt["attempt_id"],
             "run_id": context["run_id"],
-            "run_attempt": context["run_attempt"],
             "severity": "warning",
         }
         if attempt["terminal_status"] == "completed_uncommitted":
             expected_registry_findings.append({
-                **common, "code": "historical_execution_not_durably_committed",
+                **common, "run_attempt": context["run_attempt"],
+                "code": "historical_execution_not_durably_committed",
             })
         if attempt["terminal_status"] == "runner_error":
             execution_id = attempt["execution_id"]
