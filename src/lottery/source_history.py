@@ -271,8 +271,8 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
     """Verify a closed v1 envelope and bind it to exact source event/attempt bytes."""
     top_fields = {
         "schema", "source_identity", "artifact_identity", "reconciliation_identity",
-        "registry_identity", "registration_inventory", "attempt_inventory",
-        "source_registry_import_id",
+        "github_verification", "registry_identity", "registration_inventory",
+        "attempt_inventory", "source_registry_import_id",
     }
     if not isinstance(envelope, dict) or set(envelope) != top_fields:
         raise SourceHistoryError("source-history envelope has an invalid closed field set")
@@ -280,7 +280,7 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         raise SourceHistoryError("unsupported source-history envelope schema")
     source_fields = {
         "repository", "repository_id", "workflow_id", "workflow_path", "run_id",
-        "run_attempt", "run_number", "ref", "sha", "run_url",
+        "run_attempt", "run_number", "event", "ref", "sha", "run_url",
     }
     artifact_fields = {"artifact_id", "artifact_name", "zip_sha256", "byte_length"}
     reconciliation_fields = {
@@ -299,6 +299,85 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         raise SourceHistoryError("artifact identity has an invalid closed field set")
     if not isinstance(reconciliation, dict) or set(reconciliation) != reconciliation_fields:
         raise SourceHistoryError("source reconciliation identity has an invalid closed field set")
+    verification = envelope["github_verification"]
+    verification_fields = {
+        "schema", "verifier_id", "verified_at_utc", "run", "primary_artifact",
+        "reconciliation_artifact", "evaluator_job", "reconciliation_job", "metadata_sha256",
+    }
+    run_fields = {
+        "id", "run_attempt", "run_number", "workflow_id", "path", "event",
+        "head_branch", "head_sha", "status", "conclusion", "repository_id", "html_url",
+    }
+    artifact_metadata_fields = {
+        "id", "name", "size_in_bytes", "digest", "expired", "workflow_run_id",
+        "workflow_repository_id", "workflow_head_branch", "workflow_head_sha",
+    }
+    job_fields = {"id", "name", "status", "conclusion"}
+    if not isinstance(verification, dict) or set(verification) != verification_fields:
+        raise SourceHistoryError("GitHub metadata verification receipt has an invalid closed field set")
+    if (verification["schema"] != "lottery.github-actions-source-verification/v1"
+            or verification["verifier_id"] != "lottery.github-actions-api-metadata/v1"
+            or not _is_sha(verification["metadata_sha256"])):
+        raise SourceHistoryError("GitHub metadata verification receipt identity is malformed")
+    try:
+        verified_at = datetime.fromisoformat(verification["verified_at_utc"])
+    except (TypeError, ValueError) as exc:
+        raise SourceHistoryError("GitHub metadata verification timestamp is invalid") from exc
+    if verified_at.tzinfo is None or verified_at.utcoffset().total_seconds() != 0:
+        raise SourceHistoryError("GitHub metadata verification timestamp must be explicit UTC")
+    run_meta = verification["run"]
+    primary_meta = verification["primary_artifact"]
+    reconciliation_meta = verification["reconciliation_artifact"]
+    evaluator_job = verification["evaluator_job"]
+    reconciliation_job = verification["reconciliation_job"]
+    if not isinstance(run_meta, dict) or set(run_meta) != run_fields:
+        raise SourceHistoryError("GitHub workflow-run metadata has an invalid closed field set")
+    if (not isinstance(primary_meta, dict) or set(primary_meta) != artifact_metadata_fields
+            or not isinstance(reconciliation_meta, dict)
+            or set(reconciliation_meta) != artifact_metadata_fields):
+        raise SourceHistoryError("GitHub artifact metadata has an invalid closed field set")
+    if (not isinstance(evaluator_job, dict) or set(evaluator_job) != job_fields
+            or not isinstance(reconciliation_job, dict) or set(reconciliation_job) != job_fields):
+        raise SourceHistoryError("GitHub workflow job metadata has an invalid closed field set")
+    if (run_meta["id"] != source["run_id"]
+            or run_meta["run_attempt"] != source["run_attempt"]
+            or run_meta["run_number"] != source["run_number"]
+            or run_meta["workflow_id"] != source["workflow_id"]
+            or run_meta["path"] != source["workflow_path"]
+            or run_meta["event"] != source["event"]
+            or run_meta["head_branch"] != source["ref"].removeprefix("refs/heads/")
+            or run_meta["head_sha"] != source["sha"]
+            or str(run_meta["repository_id"]) != str(source["repository_id"])
+            or run_meta["html_url"] != source["run_url"]
+            or run_meta["status"] != "completed" or run_meta["conclusion"] != "success"):
+        raise SourceHistoryError("GitHub workflow-run metadata differs from the pinned source identity")
+    for metadata, expected in (
+        (primary_meta, artifact), (reconciliation_meta, reconciliation),
+    ):
+        if (metadata["id"] != expected["artifact_id"]
+                or metadata["name"] != expected["artifact_name"]
+                or metadata["size_in_bytes"] != expected["byte_length"]
+                or str(metadata["digest"]).removeprefix("sha256:") != expected["zip_sha256"]
+                or metadata["expired"] is not False
+                or metadata["workflow_run_id"] != source["run_id"]
+                or str(metadata["workflow_repository_id"]) != str(source["repository_id"])
+                or metadata["workflow_head_branch"] != run_meta["head_branch"]
+                or metadata["workflow_head_sha"] != source["sha"]):
+            raise SourceHistoryError("GitHub artifact metadata differs from the pinned source artifact")
+    if (evaluator_job["name"] != "full-rolling-origin"
+            or evaluator_job["status"] != "completed" or evaluator_job["conclusion"] != "success"
+            or reconciliation_job["name"] != "reconcile"
+            or reconciliation_job["status"] != "completed" or reconciliation_job["conclusion"] != "success"
+            or type(evaluator_job["id"]) is not int or evaluator_job["id"] <= 0
+            or type(reconciliation_job["id"]) is not int or reconciliation_job["id"] <= 0):
+        raise SourceHistoryError("GitHub evaluator or reconciliation job did not complete successfully")
+    metadata_body = {
+        "run": run_meta, "primary_artifact": primary_meta,
+        "reconciliation_artifact": reconciliation_meta,
+        "evaluator_job": evaluator_job, "reconciliation_job": reconciliation_job,
+    }
+    if sha256(canonicalize(metadata_body)) != verification["metadata_sha256"]:
+        raise SourceHistoryError("GitHub metadata verification receipt digest mismatch")
     if not isinstance(registry, dict) or set(registry) != registry_fields:
         raise SourceHistoryError("registry identity has an invalid closed field set")
     for field in ("repository", "workflow_path", "ref", "sha", "run_url"):
