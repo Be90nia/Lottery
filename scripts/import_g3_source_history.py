@@ -8,7 +8,6 @@ prediction code is invoked.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -221,7 +220,6 @@ def _verify_source_github_metadata(token: str):
     github_verification = {
         "schema": "lottery.github-actions-source-verification/v1",
         "verifier_id": "lottery.github-actions-api-metadata/v1",
-        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
         **metadata_body,
         "metadata_sha256": _sha(canonicalize(metadata_body)),
     }
