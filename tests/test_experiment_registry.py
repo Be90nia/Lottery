@@ -2,6 +2,8 @@ import hashlib
 import json
 import tempfile
 import unittest
+import io
+import zipfile
 from pathlib import Path
 
 from lottery.experiment_registry import (
@@ -16,6 +18,7 @@ from lottery.experiment_registry import (
 )
 from lottery.execution_context import execution_context_from_env
 from lottery.subset_model.artifact import canonicalize
+from lottery.source_history import derive_attempt_inventory, verify_event_chain
 
 
 def digest(label):
@@ -92,6 +95,131 @@ def budgeted_experiment_spec():
     }
     return spec
 
+
+
+
+def source_history_fixture(
+    registry, experiment_id, spec, context, *,
+    failure_code="runner_crash", snapshot_run_id=None, artifact_id=100,
+    archive_marker="source",
+):
+    """Build a tiny immutable source ZIP + separate read-only reconciliation ZIP."""
+    snapshot_run_id = snapshot_run_id or context["run_id"]
+    source = {
+        "repository": context["repository"],
+        "repository_id": int(context["repository_id"]),
+        "workflow_id": context["workflow_id"],
+        "workflow_path": context["workflow_path"],
+        "run_id": snapshot_run_id,
+        "run_attempt": 1,
+        "run_number": 1,
+        "ref": context["ref"],
+        "sha": context["sha"],
+        "run_url": f"https://github.com/{context['repository']}/actions/runs/{snapshot_run_id}",
+    }
+    registration_raw = registry._registration_path(experiment_id).read_bytes()
+    lines = []
+    previous = "0" * 64
+
+    def append(body):
+        nonlocal previous
+        event_body = {**body, "prev_event_hash": previous}
+        event_hash = hashlib.sha256(canonicalize(event_body)).hexdigest()
+        lines.append(canonicalize({**event_body, "event_hash": event_hash}) + b"\n")
+        previous = event_hash
+
+    common = {
+        "schema": EVENT_SCHEMA,
+        "occurred_at_utc": "2026-12-01T00:00:00+00:00",
+        "actor": "source-workflow",
+        "experiment_id": experiment_id,
+    }
+    append({
+        **common, "event_id": f"register:{experiment_id}",
+        "event_type": "experiment_registered", "approval_sha256": None,
+    })
+    attempt_id = "source-attempt-001"
+    config_sha = hashlib.sha256(canonicalize(spec["trial_plan"][0])).hexdigest()
+    append({
+        **common, "event_id": f"start:{attempt_id}", "event_type": "trial_started",
+        "attempt_id": attempt_id, "config_sha256": config_sha,
+        "execution_context": context, "approval_sha256": None,
+    })
+    append({
+        **{**common, "occurred_at_utc": "2026-12-01T00:10:00+00:00"},
+        "event_id": f"finish:{attempt_id}", "event_type": "trial_finished",
+        "attempt_id": attempt_id, "terminal_status": "runner_error",
+        "artifact_sha256": None, "result_sha256": None,
+        "failure_code": failure_code, "execution_id": context["execution_id"],
+    })
+    events_raw = b"".join(lines)
+    chain = verify_event_chain(events_raw)
+    registry_identity = {
+        "events_path": "events.jsonl",
+        "events_sha256": chain["events_sha256"],
+        "byte_length": len(events_raw),
+        "event_count": chain["event_count"],
+        "head_event_hash": chain["head_event_hash"],
+    }
+    registrations = [{"experiment_id": experiment_id, "spec_sha256": experiment_id}]
+    primary_stream = io.BytesIO()
+    with zipfile.ZipFile(primary_stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("experiment-registry/events.jsonl", events_raw)
+        archive.writestr(
+            f"experiment-registry/registrations/{experiment_id}.json", registration_raw
+        )
+        archive.writestr("snapshot-marker.txt", archive_marker.encode())
+    primary_raw = primary_stream.getvalue()
+    artifact_identity = {
+        "artifact_id": artifact_id,
+        "artifact_name": "source-registry",
+        "zip_sha256": hashlib.sha256(primary_raw).hexdigest(),
+        "byte_length": len(primary_raw),
+    }
+    report = {
+        "schema": "lottery.experiment-execution-reconciliation/v1",
+        "mode": "read_only",
+        "repository": source["repository"],
+        "repository_id": str(source["repository_id"]),
+        "workflow_id": source["workflow_id"],
+        "workflow_path": source["workflow_path"],
+        "finding_count": 0,
+        "registry_event_count": chain["event_count"],
+        "registered_execution_attempt_count": 1,
+        "findings": [],
+    }
+    report_raw = json.dumps(report, sort_keys=True, separators=(",", ":")).encode()
+    reconciliation_stream = io.BytesIO()
+    with zipfile.ZipFile(reconciliation_stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("g3-execution-reconciliation.json", report_raw)
+    reconciliation_raw = reconciliation_stream.getvalue()
+    reconciliation_identity = {
+        "artifact_id": artifact_id + 1,
+        "artifact_name": "source-reconciliation",
+        "zip_sha256": hashlib.sha256(reconciliation_raw).hexdigest(),
+        "byte_length": len(reconciliation_raw),
+        "report_path": "g3-execution-reconciliation.json",
+        "report_sha256": hashlib.sha256(report_raw).hexdigest(),
+        "report_byte_length": len(report_raw),
+        "finding_count": 0,
+        "registry_event_count": chain["event_count"],
+        "registered_execution_attempt_count": 1,
+        "mode": "read_only",
+    }
+    identity = {
+        "source_identity": source,
+        "artifact_identity": artifact_identity,
+        "reconciliation_identity": reconciliation_identity,
+        "registry_identity": registry_identity,
+        "registration_inventory": registrations,
+    }
+    envelope = {
+        "schema": "lottery.experiment-source-history-import/v1",
+        **identity,
+        "attempt_inventory": derive_attempt_inventory(events_raw),
+        "source_registry_import_id": hashlib.sha256(canonicalize(identity)).hexdigest(),
+    }
+    return envelope, primary_raw, reconciliation_raw
 
 class ExperimentRegistryTests(unittest.TestCase):
     def setUp(self):
