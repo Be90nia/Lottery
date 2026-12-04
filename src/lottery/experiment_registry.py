@@ -926,6 +926,83 @@ class ExperimentRegistry:
             "event_count": len(events),
         }
 
+    def import_source_history(
+        self,
+        *,
+        envelope: dict[str, Any],
+        source_archive: bytes,
+        reconciliation_archive: bytes,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Append one verified cross-branch history envelope without rewriting either ledger."""
+        if not isinstance(actor, str) or not actor:
+            raise ValueError("actor must be a non-empty string")
+        try:
+            verified = verify_source_archive(source_archive, envelope, reconciliation_archive)
+        except SourceHistoryError as exc:
+            raise ExperimentRegistryError("source-history archive verification failed") from exc
+        envelope_raw = canonicalize(envelope)
+        import_id = envelope.get("source_registry_import_id")
+        if not _is_sha(import_id):
+            raise ExperimentRegistryError("source registry import ID is malformed")
+        registrations = envelope["registration_inventory"]
+        attempt_inventory = envelope["attempt_inventory"]
+        registration_ids = {item["experiment_id"] for item in registrations}
+        attempt_experiment_ids = {item["experiment_id"] for item in attempt_inventory}
+        if len(registration_ids) != 1 or attempt_experiment_ids != registration_ids:
+            raise ExperimentRegistryError("source-history import currently requires one registered experiment lineage")
+        experiment_id = next(iter(registration_ids))
+        source_zip_sha256 = envelope["artifact_identity"]["zip_sha256"]
+        reconciliation_zip_sha256 = envelope["reconciliation_identity"]["zip_sha256"]
+        attempt_inventory_sha256 = _sha(canonicalize(attempt_inventory))
+        registration_inventory_sha256 = _sha(canonicalize(registrations))
+        envelope_sha256 = _sha(envelope_raw)
+        event_body = {
+            "schema": EVENT_SCHEMA,
+            "event_id": _sha(f"source-history-import:{import_id}".encode("utf-8")),
+            "event_type": "source_history_imported",
+            "occurred_at_utc": datetime.now(timezone.utc).isoformat(),
+            "actor": actor,
+            "experiment_id": experiment_id,
+            "source_registry_import_id": import_id,
+            "source_envelope_sha256": envelope_sha256,
+            "source_zip_sha256": source_zip_sha256,
+            "reconciliation_zip_sha256": reconciliation_zip_sha256,
+            "attempt_inventory_sha256": attempt_inventory_sha256,
+            "registration_inventory_sha256": registration_inventory_sha256,
+            "attempt_count": len(attempt_inventory),
+        }
+        with ledger_lock(self.events_path):
+            snapshot = self._snapshot_unlocked()
+            existing_import = snapshot["imported_histories"].get(import_id)
+            if existing_import is not None:
+                if (existing_import["source_envelope_sha256"] != envelope_sha256
+                        or existing_import["source_zip_sha256"] != source_zip_sha256
+                        or existing_import["reconciliation_zip_sha256"] != reconciliation_zip_sha256):
+                    raise ExperimentRegistryError("source registry import ID conflicts with prior immutable evidence")
+                return existing_import
+
+            _write_once(self._source_history_envelope_path(import_id), envelope_raw)
+            _write_once(self._source_history_archive_path(source_zip_sha256), source_archive)
+            _write_once(
+                self._source_history_reconciliation_path(reconciliation_zip_sha256),
+                reconciliation_archive,
+            )
+
+            # Preflight the exact replay projection before the single ledger append.
+            execution_ids = {
+                attempt["execution_id"]: (experiment_id, attempt_id)
+                for experiment_id, experiment in snapshot["experiments"].items()
+                for attempt_id, attempt in experiment["attempts"].items()
+                if attempt.get("execution_id") is not None
+            }
+            self._apply_source_history_import(
+                event_body, snapshot["experiments"], execution_ids,
+                snapshot["imported_histories"],
+            )
+            self._append_event_locked(event_body)
+            return self._snapshot_unlocked()["imported_histories"][import_id]
+
     def snapshot(self) -> dict[str, Any]:
         with ledger_lock(self.events_path):
             return self._snapshot_unlocked()
