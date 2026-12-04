@@ -107,8 +107,12 @@ def verify_event_chain(raw: bytes) -> dict[str, Any]:
             raise SourceHistoryError(f"source event line {number} is invalid JSON") from exc
         if not isinstance(event, dict) or canonicalize(event) != line:
             raise SourceHistoryError(f"source event line {number} is not canonical JSON")
-        event_id = event.get("event_id")
-        event_type = event.get("event_type")
+        payload = {
+            key: value for key, value in event.items()
+            if key not in ("event_hash", "prev_event_hash")
+        }
+        event_id = payload.get("event_id")
+        event_type = payload.get("event_type")
         required_fields = {
             "experiment_registered": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "approval_sha256"},
             "trial_started": {"schema", "event_id", "event_type", "occurred_at_utc", "actor", "experiment_id", "attempt_id", "config_sha256"},
@@ -131,21 +135,21 @@ def verify_event_chain(raw: bytes) -> dict[str, Any]:
                 or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("experiment_id", "")))):
             raise SourceHistoryError(f"source event line {number} has an invalid closed schema or duplicate identity")
         if event_type == "trial_started" and (
-            not isinstance(event.get("attempt_id"), str) or not event["attempt_id"]
-            or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("config_sha256", "")))
+            not isinstance(payload.get("attempt_id"), str) or not payload["attempt_id"]
+            or not re.fullmatch(r"[0-9a-f]{64}", str(payload.get("config_sha256", "")))
         ):
             raise SourceHistoryError(f"source trial-start event identity is invalid at line {number}")
-        if event_type == "trial_finished" and event.get("terminal_status") not in {
+        if event_type == "trial_finished" and payload.get("terminal_status") not in {
             "succeeded", "completed_uncommitted", "fit_failed", "invalid_artifact",
             "runner_error", "timeout", "cancelled", "abandoned",
         }:
             raise SourceHistoryError(f"source terminal status is invalid at line {number}")
         if event_type == "artifacts_committed" and (
-            not re.fullmatch(r"[0-9a-f]{64}", str(event.get("storage_receipts_sha256", "")))
-            or not re.fullmatch(r"[0-9a-f]{64}", str(event.get("execution_id", "")))
-            or not isinstance(event.get("output_files"), list)
-            or not event["output_files"]
-            or event["output_files"] != sorted(set(event["output_files"]))
+            not re.fullmatch(r"[0-9a-f]{64}", str(payload.get("storage_receipts_sha256", "")))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(payload.get("execution_id", "")))
+            or not isinstance(payload.get("output_files"), list)
+            or not payload["output_files"]
+            or payload["output_files"] != sorted(set(payload["output_files"]))
         ):
             raise SourceHistoryError(f"source artifact-commit event identity is invalid at line {number}")
         if event.get("prev_event_hash") != previous:
