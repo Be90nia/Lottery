@@ -373,5 +373,35 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             )
 
 
+    def test_reconciliation_report_requires_exact_findings_inventory(self):
+        from lottery.source_history import _verify_reconciliation_report_shape
+
+        reconciliation = {"finding_count": 1}
+        source = {
+            "repository": "owner/repo", "repository_id": 1,
+            "workflow_id": 2, "workflow_path": ".github/workflows/test.yml",
+        }
+        chain = {"event_count": 3}
+        report = {
+            "schema": "lottery.experiment-execution-reconciliation/v1",
+            "mode": "read_only", "repository": "owner/repo",
+            "repository_id": "1", "workflow_id": 2,
+            "workflow_path": ".github/workflows/test.yml",
+            "registry_event_count": 3,
+            "registered_execution_attempt_count": 1,
+            "finding_count": 1,
+            "findings": [{"code": "storage_bundle_for_failed_execution", "severity": "warning"}],
+        }
+        _verify_reconciliation_report_shape(report, reconciliation, source, chain, 1)
+
+        mismatched = dict(report, findings=[])
+        with self.assertRaisesRegex(SourceHistoryError, "finding count"):
+            _verify_reconciliation_report_shape(mismatched, reconciliation, source, chain, 1)
+
+        malformed = dict(report, findings=[{"code": "bad", "severity": "success"}])
+        with self.assertRaisesRegex(SourceHistoryError, "code/severity"):
+            _verify_reconciliation_report_shape(malformed, reconciliation, source, chain, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
