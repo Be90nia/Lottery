@@ -416,6 +416,40 @@ def reconcile(
                     registry_status=attempt["status"],
                 ))
 
+    # Crash-safe source-history staging may leave immutable objects before
+    # the destination import event is appended. Report them read-only; never
+    # delete, rewrite, or auto-adopt these objects.
+    source_history_root = registry_root / "source-history"
+    referenced_imports = set(snapshot.get("imported_histories", {}))
+    referenced_source_zips = {
+        item["source_zip_sha256"] for item in snapshot.get("imported_histories", {}).values()
+    }
+    referenced_reconciliation_zips = {
+        item["reconciliation_zip_sha256"] for item in snapshot.get("imported_histories", {}).values()
+    }
+    for path in sorted((source_history_root / "envelopes").glob("*.json")):
+        import_id = path.stem
+        if import_id not in referenced_imports:
+            findings.append(_finding(
+                "source_history_orphan_envelope", "warning",
+                source_registry_import_id=import_id,
+                path=str(path.relative_to(registry_root)),
+            ))
+    for path in sorted((source_history_root / "archives").glob("*.zip")):
+        if path.stem not in referenced_source_zips:
+            findings.append(_finding(
+                "source_history_orphan_archive", "warning",
+                source_zip_sha256=path.stem,
+                path=str(path.relative_to(registry_root)),
+            ))
+    for path in sorted((source_history_root / "reconciliations").glob("*.zip")):
+        if path.stem not in referenced_reconciliation_zips:
+            findings.append(_finding(
+                "source_history_orphan_reconciliation", "warning",
+                reconciliation_zip_sha256=path.stem,
+                path=str(path.relative_to(registry_root)),
+            ))
+
     # A crash after LOT-065 commit/pointer publication but before the
     # execution receipt bundle must not leave an apparently healthy orphan.
     if store.operations.exists():
