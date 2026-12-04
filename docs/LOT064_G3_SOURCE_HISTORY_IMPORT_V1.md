@@ -82,3 +82,13 @@ The isolated branch now contains:
 - `.github/workflows/g3-source-history-import.yml`: manual-only workflow on the isolated import branch. It does not run the evaluator. Its `apply` input defaults to false and its Actions permission is scoped read-only.
 
 No import workflow has been dispatched. The source and destination artifacts remain unchanged until an explicit apply dispatch is approved and completed.
+
+## Independent reconciliation-findings verification
+
+The import path now verifies the source reconciliation findings rather than accepting the uploaded report on digest/count alone:
+
+- It reconstructs the seven registry-derived findings from the exact source attempt inventory and the LOT-065 orphan-receipt inventory: three failed-execution storage bundles, two non-legacy missing artifact-commit events, one legacy-first-G3 missing commit event, and one historical completed-uncommitted attempt.
+- It requires the 116 `workflow_run_without_registry_binding` findings to be unique and disjoint from the eight registered execution run IDs, and verifies that the resulting 124-run inventory matches the archived scan count.
+- It re-fetches each of those 116 exact Actions run attempts with bounded concurrency and compares repository, workflow ID/path, run ID/attempt, status, conclusion, checked-out SHA, and run URL against the archived finding.
+
+This verification code has been added but is not yet exercised against the live 116-run set by the dedicated workflow. The dry-run must complete successfully before any apply dispatch. The archived finding report remains immutable evidence; this new check is an independent verification pass, not a rewrite of the report.
