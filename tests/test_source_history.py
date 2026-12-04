@@ -200,7 +200,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             "schema": "lottery.experiment-source-history-import/v1",
             **identity,
             "attempt_inventory": derive_attempt_inventory(events_raw),
-            "source_registry_import_id": sha256(canonicalize(identity)),
+            "source_registry_import_id": sha256(canonicalize({key: value for key, value in identity.items() if key != "github_verification"})),
         }
         result = verify_source_envelope(envelope, events_raw)
         self.assertEqual(result["attempt_count"], 1)
