@@ -189,16 +189,29 @@ def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
             or commit.get("artifact_sha256") != terminal.get("artifact_sha256")
         ):
             raise SourceHistoryError("source artifact commit differs from its terminal event")
+        context = start.get("execution_context")
+        source_metadata_sha256 = terminal.get("source_metadata_sha256") or start.get("source_metadata_sha256")
+        source_verification_sha256 = terminal.get("source_verification_receipt_sha256") or start.get("source_verification_receipt_sha256")
         inventory.append({
             "experiment_id": key[0], "attempt_id": key[1],
             "config_sha256": start["config_sha256"],
-            "execution_id": (start.get("execution_context") or {}).get("execution_id"),
-            "source_started_at_utc": start["occurred_at_utc"],
-            "source_terminal_at_utc": terminal["occurred_at_utc"],
+            "execution_id": (context or {}).get("execution_id"),
+            "execution_context_sha256": sha256(canonicalize(context)) if context is not None else None,
+            "source_metadata_sha256": source_metadata_sha256,
+            "source_verification_receipt_sha256": source_verification_sha256,
+            "source_started_at_utc": terminal.get("source_started_at_utc") or start.get("source_started_at_utc") or start["occurred_at_utc"],
+            "source_terminal_at_utc": terminal.get("source_completed_at_utc") or terminal["occurred_at_utc"],
+            "source_run_url": terminal.get("source_run_url") or start.get("source_run_url") or (context or {}).get("run_url"),
+            "source_artifact_id": terminal.get("source_artifact_id"),
+            "source_artifact_zip_sha256": terminal.get("source_artifact_zip_sha256"),
+            "scientific_result_status": terminal.get("scientific_result_status"),
+            "confirmatory_eligible": terminal.get("confirmatory_eligible"),
             "terminal_status": terminal["terminal_status"],
             "failure_code": terminal.get("failure_code"),
             "result_sha256": terminal.get("result_sha256"),
             "artifact_sha256": terminal.get("artifact_sha256"),
+            "storage_receipts_sha256": terminal.get("storage_receipts_sha256"),
+            "output_files": commit.get("output_files") if commit else None,
             "start_event_id": start["event_id"],
             "terminal_event_id": terminal["event_id"],
             "artifact_commit_event_id": commit.get("event_id") if commit else None,
