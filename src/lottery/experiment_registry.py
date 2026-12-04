@@ -417,6 +417,10 @@ class ExperimentRegistry:
         self.registrations = self.root / "registrations"
         self.approvals = self.root / "approvals"
         self.events_path = self.root / "events.jsonl"
+        self.source_history_root = self.root / "source-history"
+        self.source_history_envelopes = self.source_history_root / "envelopes"
+        self.source_history_archives = self.source_history_root / "archives"
+        self.source_history_reconciliations = self.source_history_root / "reconciliations"
 
     def _registration_path(self, experiment_id: str) -> Path:
         if not _is_sha(experiment_id):
