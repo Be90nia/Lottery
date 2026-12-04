@@ -260,8 +260,9 @@ def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
 def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[str, Any]:
     """Verify a closed v1 envelope and bind it to exact source event/attempt bytes."""
     top_fields = {
-        "schema", "source_identity", "artifact_identity", "registry_identity",
-        "registration_inventory", "attempt_inventory", "source_registry_import_id",
+        "schema", "source_identity", "artifact_identity", "reconciliation_identity",
+        "registry_identity", "registration_inventory", "attempt_inventory",
+        "source_registry_import_id",
     }
     if not isinstance(envelope, dict) or set(envelope) != top_fields:
         raise SourceHistoryError("source-history envelope has an invalid closed field set")
@@ -272,12 +273,22 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         "run_attempt", "run_number", "ref", "sha", "run_url",
     }
     artifact_fields = {"artifact_id", "artifact_name", "zip_sha256", "byte_length"}
+    reconciliation_fields = {
+        "artifact_id", "artifact_name", "zip_sha256", "byte_length", "report_path",
+        "report_sha256", "report_byte_length", "finding_count", "registry_event_count",
+        "registered_execution_attempt_count", "mode",
+    }
     registry_fields = {"events_path", "events_sha256", "byte_length", "event_count", "head_event_hash"}
-    source, artifact, registry = envelope["source_identity"], envelope["artifact_identity"], envelope["registry_identity"]
+    source, artifact, reconciliation, registry = (
+        envelope["source_identity"], envelope["artifact_identity"],
+        envelope["reconciliation_identity"], envelope["registry_identity"],
+    )
     if not isinstance(source, dict) or set(source) != source_fields:
         raise SourceHistoryError("source identity has an invalid closed field set")
     if not isinstance(artifact, dict) or set(artifact) != artifact_fields:
         raise SourceHistoryError("artifact identity has an invalid closed field set")
+    if not isinstance(reconciliation, dict) or set(reconciliation) != reconciliation_fields:
+        raise SourceHistoryError("source reconciliation identity has an invalid closed field set")
     if not isinstance(registry, dict) or set(registry) != registry_fields:
         raise SourceHistoryError("registry identity has an invalid closed field set")
     for field in ("repository", "workflow_path", "ref", "sha", "run_url"):
@@ -293,6 +304,18 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
             or type(artifact["byte_length"]) is not int or artifact["byte_length"] <= 0
             or not re.fullmatch(r"[0-9a-f]{64}", str(artifact["zip_sha256"]))):
         raise SourceHistoryError("source artifact identity is malformed")
+    if (type(reconciliation["artifact_id"]) is not int or reconciliation["artifact_id"] <= 0
+            or not isinstance(reconciliation["artifact_name"], str) or not reconciliation["artifact_name"]
+            or not re.fullmatch(r"[0-9a-f]{64}", str(reconciliation["zip_sha256"]))
+            or type(reconciliation["byte_length"]) is not int or reconciliation["byte_length"] <= 0
+            or reconciliation["report_path"] != "g3-execution-reconciliation.json"
+            or not re.fullmatch(r"[0-9a-f]{64}", str(reconciliation["report_sha256"]))
+            or type(reconciliation["report_byte_length"]) is not int or reconciliation["report_byte_length"] <= 0
+            or any(type(reconciliation[field]) is not int or reconciliation[field] < 0 for field in (
+                "finding_count", "registry_event_count", "registered_execution_attempt_count"
+            ))
+            or reconciliation["mode"] != "read_only"):
+        raise SourceHistoryError("source reconciliation identity is malformed")
     if (registry["events_path"] != "events.jsonl"
             or type(registry["byte_length"]) is not int or registry["byte_length"] != len(events_raw)
             or type(registry["event_count"]) is not int
@@ -331,6 +354,7 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         raise SourceHistoryError("attempt inventory differs from source event replay")
     identity = {
         "source_identity": source, "artifact_identity": artifact,
+        "reconciliation_identity": reconciliation,
         "registry_identity": registry, "registration_inventory": normalized,
     }
     expected = sha256(canonicalize(identity))
@@ -370,8 +394,10 @@ def verify_registration_objects(
     return verified
 
 
-def verify_source_archive(raw: bytes, envelope: dict[str, Any]) -> dict[str, Any]:
-    """Verify ZIP transport, event chain, registration files, and envelope together."""
+def verify_source_archive(
+    raw: bytes, envelope: dict[str, Any], reconciliation_raw: bytes | None = None
+) -> dict[str, Any]:
+    """Verify primary ZIP, separate read-only reconciliation artifact, and envelope together."""
     artifact = envelope.get("artifact_identity", {})
     members = verify_zip_bytes(
         raw,
@@ -390,8 +416,41 @@ def verify_source_archive(raw: bytes, envelope: dict[str, Any]) -> dict[str, Any
     registration_digests = verify_registration_objects(
         envelope["registration_inventory"], registration_objects
     )
+    reconciliation_identity = envelope["reconciliation_identity"]
+    if reconciliation_raw is None:
+        raise SourceHistoryError("source reconciliation artifact bytes are required")
+    reconciliation_members = verify_zip_bytes(
+        reconciliation_raw,
+        expected_sha256=reconciliation_identity["zip_sha256"],
+        expected_byte_length=reconciliation_identity["byte_length"],
+    )
+    report_path = reconciliation_identity["report_path"]
+    if report_path not in reconciliation_members:
+        raise SourceHistoryError("source reconciliation artifact is missing its declared report")
+    report_raw = reconciliation_members[report_path]
+    if (len(report_raw) != reconciliation_identity["report_byte_length"]
+            or sha256(report_raw) != reconciliation_identity["report_sha256"]):
+        raise SourceHistoryError("source reconciliation report digest or byte length mismatch")
+    try:
+        report = parse_json_strict(report_raw)
+    except ArtifactValidationError as exc:
+        raise SourceHistoryError("source reconciliation report contains invalid JSON") from exc
+    source_identity = envelope["source_identity"]
+    chain = verify_event_chain(members[events_path])
+    attempt_inventory = derive_attempt_inventory(members[events_path])
+    if (report.get("schema") != "lottery.g3-execution-reconciliation/v1"
+            or report.get("mode") != "read_only"
+            or report.get("repository") != source_identity["repository"]
+            or str(report.get("repository_id")) != str(source_identity["repository_id"])
+            or report.get("workflow_id") != source_identity["workflow_id"]
+            or report.get("workflow_path") != source_identity["workflow_path"]
+            or report.get("registry_event_count") != chain["event_count"]
+            or report.get("registered_execution_attempt_count") != len(attempt_inventory)
+            or report.get("finding_count") != reconciliation_identity["finding_count"]):
+        raise SourceHistoryError("source reconciliation report does not reconcile to the source registry identity")
     result = verify_source_envelope(envelope, members[events_path])
     result["registration_object_sha256"] = registration_digests
+    result["reconciliation_report_sha256"] = reconciliation_identity["report_sha256"]
     result["lot065_receipt_audit"] = verify_lot065_receipts(members, envelope["attempt_inventory"])
     return result
 
