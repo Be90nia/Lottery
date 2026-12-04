@@ -171,7 +171,6 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         envelope["attempt_inventory"][0]["terminal_status"] = "succeeded"
         with self.assertRaisesRegex(SourceHistoryError, "attempt inventory"):
             verify_source_envelope(envelope, events_raw)
-\n\n
 
     def test_source_archive_verifies_registration_bytes_and_zip_transport(self):
         import hashlib
