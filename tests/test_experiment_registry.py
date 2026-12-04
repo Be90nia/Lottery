@@ -252,7 +252,7 @@ def source_history_fixture(
         "schema": "lottery.experiment-source-history-import/v1",
         **identity,
         "attempt_inventory": derive_attempt_inventory(events_raw),
-        "source_registry_import_id": hashlib.sha256(canonicalize(identity)).hexdigest(),
+        "source_registry_import_id": hashlib.sha256(canonicalize({key: value for key, value in identity.items() if key != "github_verification"})).hexdigest(),
     }
     return envelope, primary_raw, reconciliation_raw
 
