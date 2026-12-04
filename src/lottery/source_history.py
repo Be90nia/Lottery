@@ -148,3 +148,145 @@ def verify_prefix_extension(prefix: bytes, extended: bytes) -> dict[str, Any]:
     if prefix and len(extended) > len(prefix) and not extended[len(prefix):].startswith(b"{"):
         raise SourceHistoryError("source event extension does not begin at a JSONL record boundary")
     return {"prefix": first, "extended": second, "added_event_count": second["event_count"] - first["event_count"]}
+
+
+def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
+    """Derive immutable trial inventory from a fully verified source event chain."""
+    verify_event_chain(events_raw)
+    starts: dict[tuple[str, str], dict[str, Any]] = {}
+    terminals: dict[tuple[str, str], dict[str, Any]] = {}
+    commits: dict[tuple[str, str], dict[str, Any]] = {}
+    for line in events_raw.splitlines():
+        event = parse_json_strict(line)
+        kind = event["event_type"]
+        if kind == "trial_started":
+            key = (event["experiment_id"], event["attempt_id"])
+            if key in starts:
+                raise SourceHistoryError("source event chain contains duplicate trial starts")
+            starts[key] = event
+        elif kind == "trial_finished":
+            key = (event["experiment_id"], event["attempt_id"])
+            if key in terminals:
+                raise SourceHistoryError("source event chain contains duplicate trial terminals")
+            terminals[key] = event
+        elif kind == "artifacts_committed":
+            key = (event["experiment_id"], event["attempt_id"])
+            if key in commits:
+                raise SourceHistoryError("source event chain contains duplicate artifact commits")
+            commits[key] = event
+    if set(starts) != set(terminals) or set(commits) - set(starts):
+        raise SourceHistoryError("source event chain has unmatched starts, terminals, or commits")
+    inventory = []
+    for key in sorted(starts):
+        start = starts[key]
+        terminal = terminals[key]
+        commit = commits.get(key)
+        if terminal.get("execution_id") != (start.get("execution_context") or {}).get("execution_id"):
+            raise SourceHistoryError("source terminal execution identity differs from its start")
+        if commit is not None and (
+            commit.get("execution_id") != terminal.get("execution_id")
+            or commit.get("result_sha256") != terminal.get("result_sha256")
+            or commit.get("artifact_sha256") != terminal.get("artifact_sha256")
+        ):
+            raise SourceHistoryError("source artifact commit differs from its terminal event")
+        inventory.append({
+            "experiment_id": key[0], "attempt_id": key[1],
+            "config_sha256": start["config_sha256"],
+            "execution_id": (start.get("execution_context") or {}).get("execution_id"),
+            "source_started_at_utc": start["occurred_at_utc"],
+            "source_terminal_at_utc": terminal["occurred_at_utc"],
+            "terminal_status": terminal["terminal_status"],
+            "failure_code": terminal.get("failure_code"),
+            "result_sha256": terminal.get("result_sha256"),
+            "artifact_sha256": terminal.get("artifact_sha256"),
+            "start_event_id": start["event_id"],
+            "terminal_event_id": terminal["event_id"],
+            "artifact_commit_event_id": commit.get("event_id") if commit else None,
+        })
+    return inventory
+
+
+def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[str, Any]:
+    """Verify a closed v1 envelope and bind it to exact source event/attempt bytes."""
+    top_fields = {
+        "schema", "source_identity", "artifact_identity", "registry_identity",
+        "registration_inventory", "attempt_inventory", "source_registry_import_id",
+    }
+    if not isinstance(envelope, dict) or set(envelope) != top_fields:
+        raise SourceHistoryError("source-history envelope has an invalid closed field set")
+    if envelope["schema"] != "lottery.experiment-source-history-import/v1":
+        raise SourceHistoryError("unsupported source-history envelope schema")
+    source_fields = {
+        "repository", "repository_id", "workflow_id", "workflow_path", "run_id",
+        "run_attempt", "run_number", "ref", "sha", "run_url",
+    }
+    artifact_fields = {"artifact_id", "artifact_name", "zip_sha256", "byte_length"}
+    registry_fields = {"events_path", "events_sha256", "byte_length", "event_count", "head_event_hash"}
+    source, artifact, registry = envelope["source_identity"], envelope["artifact_identity"], envelope["registry_identity"]
+    if not isinstance(source, dict) or set(source) != source_fields:
+        raise SourceHistoryError("source identity has an invalid closed field set")
+    if not isinstance(artifact, dict) or set(artifact) != artifact_fields:
+        raise SourceHistoryError("artifact identity has an invalid closed field set")
+    if not isinstance(registry, dict) or set(registry) != registry_fields:
+        raise SourceHistoryError("registry identity has an invalid closed field set")
+    for field in ("repository", "workflow_path", "ref", "sha", "run_url"):
+        if not isinstance(source[field], str) or not source[field]:
+            raise SourceHistoryError(f"source identity field {field} must be non-empty")
+    for field in ("repository_id", "workflow_id", "run_id", "run_attempt", "run_number"):
+        if type(source[field]) is not int or source[field] <= 0:
+            raise SourceHistoryError(f"source identity field {field} must be a positive integer")
+    if not re.fullmatch(r"[0-9a-f]{40}", source["sha"]):
+        raise SourceHistoryError("source checked-out SHA is malformed")
+    if (type(artifact["artifact_id"]) is not int or artifact["artifact_id"] <= 0
+            or not isinstance(artifact["artifact_name"], str) or not artifact["artifact_name"]
+            or type(artifact["byte_length"]) is not int or artifact["byte_length"] <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", str(artifact["zip_sha256"]))):
+        raise SourceHistoryError("source artifact identity is malformed")
+    if (registry["events_path"] != "events.jsonl"
+            or type(registry["byte_length"]) is not int or registry["byte_length"] != len(events_raw)
+            or type(registry["event_count"]) is not int
+            or not re.fullmatch(r"[0-9a-f]{64}", str(registry["events_sha256"]))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(registry["head_event_hash"]))):
+        raise SourceHistoryError("source registry identity is malformed")
+    chain = verify_event_chain(events_raw)
+    if (chain["events_sha256"] != registry["events_sha256"]
+            or chain["byte_length"] != registry["byte_length"]
+            or chain["event_count"] != registry["event_count"]
+            or chain["head_event_hash"] != registry["head_event_hash"]):
+        raise SourceHistoryError("source registry identity does not match the exact event-log bytes")
+    registrations = envelope["registration_inventory"]
+    if not isinstance(registrations, list):
+        raise SourceHistoryError("registration inventory must be a list")
+    normalized = []
+    for item in registrations:
+        if (not isinstance(item, dict) or set(item) != {"experiment_id", "spec_sha256"}
+                or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("experiment_id", "")))
+                or item["experiment_id"] != item["spec_sha256"]):
+            raise SourceHistoryError("registration inventory contains an invalid content-addressed registration")
+        normalized.append(item)
+    if normalized != sorted(normalized, key=lambda x: x["experiment_id"]):
+        raise SourceHistoryError("registration inventory must be sorted by experiment ID")
+    if len({x["experiment_id"] for x in normalized}) != len(normalized):
+        raise SourceHistoryError("registration inventory contains duplicate experiment IDs")
+    registered = set()
+    for line in events_raw.splitlines():
+        event = parse_json_strict(line)
+        if event["event_type"] == "experiment_registered":
+            registered.add(event["experiment_id"])
+    if registered != {x["experiment_id"] for x in normalized}:
+        raise SourceHistoryError("registration inventory differs from source registration events")
+    derived = derive_attempt_inventory(events_raw)
+    if envelope["attempt_inventory"] != derived:
+        raise SourceHistoryError("attempt inventory differs from source event replay")
+    identity = {
+        "source_identity": source, "artifact_identity": artifact,
+        "registry_identity": registry, "registration_inventory": normalized,
+    }
+    expected = sha256(canonicalize(identity))
+    if envelope["source_registry_import_id"] != expected:
+        raise SourceHistoryError("source registry import ID does not match canonical source identity")
+    return {
+        "source_registry_import_id": expected, "attempt_count": len(derived),
+        "registration_count": len(normalized), "event_count": chain["event_count"],
+        "events_sha256": chain["events_sha256"],
+    }
