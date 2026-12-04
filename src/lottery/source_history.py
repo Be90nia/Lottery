@@ -290,3 +290,55 @@ def verify_source_envelope(envelope: dict[str, Any], events_raw: bytes) -> dict[
         "registration_count": len(normalized), "event_count": chain["event_count"],
         "events_sha256": chain["events_sha256"],
     }
+
+
+def verify_registration_objects(
+    registration_inventory: list[dict[str, Any]],
+    registration_objects: dict[str, bytes],
+) -> dict[str, str]:
+    """Verify exact canonical registration bytes and their embedded spec digests."""
+    expected_ids = {item["experiment_id"] for item in registration_inventory}
+    if set(registration_objects) != expected_ids:
+        raise SourceHistoryError("registration object set differs from the closed registration inventory")
+    verified: dict[str, str] = {}
+    for experiment_id in sorted(expected_ids):
+        raw = registration_objects[experiment_id]
+        try:
+            registration = parse_json_strict(raw)
+        except ArtifactValidationError as exc:
+            raise SourceHistoryError("registration object contains invalid JSON") from exc
+        if not isinstance(registration, dict) or canonicalize(registration) != raw:
+            raise SourceHistoryError("registration object is not canonical JSON")
+        if (registration.get("schema") != "lottery.experiment-registration/v1"
+                or registration.get("experiment_id") != experiment_id
+                or registration.get("spec_sha256") != experiment_id
+                or not isinstance(registration.get("spec"), dict)
+                or sha256(canonicalize(registration["spec"])) != experiment_id):
+            raise SourceHistoryError("registration object does not match its content-addressed experiment ID")
+        verified[experiment_id] = sha256(raw)
+    return verified
+
+
+def verify_source_archive(raw: bytes, envelope: dict[str, Any]) -> dict[str, Any]:
+    """Verify ZIP transport, event chain, registration files, and envelope together."""
+    artifact = envelope.get("artifact_identity", {})
+    members = verify_zip_bytes(
+        raw,
+        expected_sha256=artifact.get("zip_sha256"),
+        expected_byte_length=artifact.get("byte_length"),
+    )
+    events_path = "experiment-registry/" + envelope["registry_identity"]["events_path"]
+    if events_path not in members:
+        raise SourceHistoryError("source archive is missing its declared experiment registry event log")
+    registration_objects = {}
+    for item in envelope["registration_inventory"]:
+        path = f"experiment-registry/registrations/{item['experiment_id']}.json"
+        if path not in members:
+            raise SourceHistoryError("source archive is missing a declared registration object")
+        registration_objects[item["experiment_id"]] = members[path]
+    registration_digests = verify_registration_objects(
+        envelope["registration_inventory"], registration_objects
+    )
+    result = verify_source_envelope(envelope, members[events_path])
+    result["registration_object_sha256"] = registration_digests
+    return result
