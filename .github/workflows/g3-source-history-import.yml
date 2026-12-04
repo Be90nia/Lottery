@@ -69,7 +69,7 @@ jobs:
             --output g3-execution-reconciliation.json
 
       - name: Upload immutable merged registry evidence
-        if: inputs.apply
+        if: always() && inputs.apply
         uses: actions/upload-artifact@v4
         with:
           name: g3-source-history-imported-attempt-${{ github.run_attempt }}
