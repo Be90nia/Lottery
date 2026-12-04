@@ -8,6 +8,7 @@ prediction code is invoked.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from typing import Any
 from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
 from lottery.source_history import (
     derive_attempt_inventory, verify_event_chain, verify_source_archive,
-    verify_zip_bytes,
+    verify_reconciliation_findings_projection, verify_zip_bytes,
 )
 from lottery.subset_model.artifact import canonicalize
 
@@ -277,6 +278,50 @@ def _verify_destination_base(token: str, registry_root: Path, import_id: str | N
     return snapshot
 
 
+def _verify_live_unbound_workflow_runs(findings: list[dict[str, Any]], token: str) -> None:
+    """Recheck each archived unbound-run finding against its exact Actions attempt."""
+    def verify(finding: dict[str, Any]) -> None:
+        run_id = finding["run_id"]
+        attempt = finding["run_attempt"]
+        run = _api_json(
+            f"{API}/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}",
+            token,
+        )
+        actual_path = run.get("path")
+        if isinstance(actual_path, str):
+            actual_path = actual_path.split("@", 1)[0]
+        checks = {
+            "id": run_id,
+            "run_attempt": attempt,
+            "status": finding["status"],
+            "conclusion": finding["conclusion"],
+            "head_sha": finding["head_sha"],
+            "html_url": finding["html_url"],
+            "workflow_id": WORKFLOW_ID,
+            "path": WORKFLOW_PATH,
+        }
+        actual = dict(run)
+        actual["path"] = actual_path
+        mismatches = {
+            key: {"expected": value, "actual": actual.get(key)}
+            for key, value in checks.items() if actual.get(key) != value
+        }
+        if str(run.get("repository", {}).get("id")) != str(REPOSITORY_ID):
+            mismatches["repository_id"] = {
+                "expected": str(REPOSITORY_ID),
+                "actual": str(run.get("repository", {}).get("id")),
+            }
+        if mismatches:
+            raise ValueError(
+                f"archived unbound workflow-run finding no longer matches live Actions attempt {run_id}/{attempt}: {mismatches}"
+            )
+
+    # Bounded concurrency keeps this 116-run audit comfortably below API
+    # rate limits while avoiding a long serial wait.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(verify, findings))
+
+
 def _build_envelope(
     source_identity: dict[str, Any],
     primary_metadata: dict[str, Any],
@@ -284,6 +329,7 @@ def _build_envelope(
     github_verification: dict[str, Any],
     primary_zip: bytes,
     reconciliation_zip: bytes,
+    token: str,
 ) -> dict[str, Any]:
     primary_members = verify_zip_bytes(
         primary_zip,
@@ -361,7 +407,12 @@ def _build_envelope(
         "attempt_inventory": derive_attempt_inventory(events_raw),
         "source_registry_import_id": _sha(canonicalize(identity)),
     }
-    verify_source_archive(primary_zip, envelope, reconciliation_zip)
+    verified = verify_source_archive(primary_zip, envelope, reconciliation_zip)
+    unbound_findings = verify_reconciliation_findings_projection(
+        report, envelope["attempt_inventory"],
+        verified["lot065_receipt_audit"]["unreferenced_receipt_bundles"],
+    )
+    _verify_live_unbound_workflow_runs(unbound_findings, token)
     return envelope
 
 
@@ -386,7 +437,7 @@ def main() -> int:
     reconciliation_zip = _download_artifact(reconciliation_metadata["archive_download_url"], token)
     envelope = _build_envelope(
         source_identity, primary_metadata, reconciliation_metadata,
-        github_verification, primary_zip, reconciliation_zip,
+        github_verification, primary_zip, reconciliation_zip, token,
     )
     import_id = envelope["source_registry_import_id"]
     destination_snapshot = _verify_destination_base(token, args.registry_root, import_id)
