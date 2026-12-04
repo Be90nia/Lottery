@@ -478,6 +478,123 @@ class ExperimentRegistry:
             raise ExperimentRegistryError("source-history import event does not bind its exact envelope projection")
         return envelope, verified
 
+    def _apply_source_history_import(
+        self,
+        event: dict[str, Any],
+        experiments: dict[str, dict[str, Any]],
+        execution_ids: dict[str, tuple[str, str]],
+        imported_histories: dict[str, dict[str, Any]],
+    ) -> None:
+        envelope, verified = self._load_source_history_event(event)
+        import_id = event["source_registry_import_id"]
+        registration_ids = {item["experiment_id"] for item in envelope["registration_inventory"]}
+        attempt_experiment_ids = {item["experiment_id"] for item in envelope["attempt_inventory"]}
+        if len(registration_ids) != 1 or attempt_experiment_ids != registration_ids:
+            raise ExperimentRegistryError("source-history import must bind one existing registration and its attempts")
+        experiment_id = next(iter(registration_ids))
+        if event["experiment_id"] != experiment_id or experiment_id not in experiments:
+            raise ExperimentRegistryError("source-history import references an unregistered destination experiment")
+        source_registration_sha = verified["registration_object_sha256"].get(experiment_id)
+        destination_registration_raw = self._registration_path(experiment_id).read_bytes()
+        if _sha(destination_registration_raw) != source_registration_sha:
+            raise ExperimentRegistryError("source-history registration bytes differ from the destination registration")
+        experiment = experiments[experiment_id]
+        spec = experiment["registration"]["spec"]
+        if spec["experiment_class"] != "exploratory" or spec["outcomes_observed"] is not True:
+            raise ExperimentRegistryError("post-outcome source-history imports must remain exploratory")
+        allowed_configs = {_sha(canonicalize(item)) for item in spec["trial_plan"]}
+        source_identity = envelope["source_identity"]
+        deduplicated = 0
+        newly_imported = 0
+        for item in envelope["attempt_inventory"]:
+            if item["config_sha256"] not in allowed_configs:
+                raise ExperimentRegistryError("source-history attempt config was not preregistered")
+            context = item.get("execution_context")
+            if not isinstance(context, dict):
+                raise ExperimentRegistryError("source-history attempt is missing its execution context")
+            try:
+                context = validate_execution_context(
+                    context,
+                    expected_repository=source_identity["repository"],
+                    expected_repository_id=str(source_identity["repository_id"]),
+                    expected_workflow_id=source_identity["workflow_id"],
+                    expected_workflow_path=source_identity["workflow_path"],
+                )
+            except ExecutionContextError as exc:
+                raise ExperimentRegistryError("source-history attempt execution context is invalid") from exc
+            execution_id = context["execution_id"]
+            attempt_id = item["attempt_id"]
+            if (execution_id != item["execution_id"]
+                    or _sha(canonicalize(context)) != item["execution_context_sha256"]
+                    or context["sha"] != item["producer_commit_sha"]):
+                raise ExperimentRegistryError("source-history attempt execution identity digest mismatch")
+            existing = experiment["attempts"].get(attempt_id)
+            source_semantic_identity = semantic_attempt_identity(item)
+            if existing is not None:
+                if _semantic_identity_from_registered_attempt(experiment_id, existing) != source_semantic_identity:
+                    raise ExperimentRegistryError("source-history attempt ID conflicts with existing immutable history")
+                if execution_ids.get(execution_id) != (experiment_id, attempt_id):
+                    raise ExperimentRegistryError("source-history duplicate execution identity is bound elsewhere")
+                deduplicated += 1
+                continue
+            if execution_id in execution_ids:
+                raise ExperimentRegistryError("source-history execution ID is already bound to another attempt")
+            _assert_execution_budget_available(spec, experiment["attempts"], item["config_sha256"])
+            commit = None
+            if item.get("artifact_commit_event_id") is not None:
+                commit = {
+                    "event_id": item["artifact_commit_event_id"],
+                    "event_hash": item["artifact_commit_event_hash"],
+                    "execution_id": execution_id,
+                    "storage_receipts_sha256": item["storage_receipts_sha256"],
+                    "result_sha256": item["result_sha256"],
+                    "artifact_sha256": item["artifact_sha256"],
+                    "output_files": item["output_files"],
+                    "occurred_at_utc": item["artifact_commit_occurred_at_utc"],
+                }
+            experiment["attempts"][attempt_id] = {
+                "attempt_id": attempt_id,
+                "config_sha256": item["config_sha256"],
+                "trial_id": item["config_sha256"],
+                "execution_context": context,
+                "execution_id": execution_id,
+                "approval_sha256": item.get("approval_sha256"),
+                "status": item["terminal_status"],
+                "started_at_utc": item["source_started_at_utc"],
+                "finished_at_utc": item["source_terminal_at_utc"],
+                "artifact_sha256": item["artifact_sha256"],
+                "result_sha256": item["result_sha256"],
+                "storage_receipts_sha256": item["storage_receipts_sha256"],
+                "failure_code": item["failure_code"],
+                "source_metadata_sha256": item["source_metadata_sha256"],
+                "source_verification_receipt_sha256": item["source_verification_receipt_sha256"],
+                "source_started_at_utc": item["source_started_at_utc"],
+                "source_completed_at_utc": item["source_terminal_at_utc"],
+                "source_run_url": item["source_run_url"],
+                "source_artifact_id": item["source_artifact_id"],
+                "source_artifact_zip_sha256": item["source_artifact_zip_sha256"],
+                "scientific_result_status": item["scientific_result_status"],
+                "confirmatory_eligible": item["confirmatory_eligible"],
+                "imported": True,
+                "imported_history": True,
+                "source_registry_import_id": import_id,
+                "artifacts_committed": commit,
+            }
+            execution_ids[execution_id] = (experiment_id, attempt_id)
+            newly_imported += 1
+        imported_histories[import_id] = {
+            "source_registry_import_id": import_id,
+            "source_envelope_sha256": event["source_envelope_sha256"],
+            "source_zip_sha256": event["source_zip_sha256"],
+            "reconciliation_zip_sha256": event["reconciliation_zip_sha256"],
+            "source_events_sha256": envelope["registry_identity"]["events_sha256"],
+            "attempt_count": event["attempt_count"],
+            "newly_imported_attempt_count": newly_imported,
+            "deduplicated_attempt_count": deduplicated,
+            "verified_successful_attempt_count": verified["lot065_receipt_audit"]["verified_successful_attempts"],
+            "unreferenced_receipt_bundles": verified["lot065_receipt_audit"]["unreferenced_receipt_bundles"],
+        }
+
     def _read_events(self) -> list[dict[str, Any]]:
         if not self.events_path.exists():
             return []
