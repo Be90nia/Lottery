@@ -140,6 +140,14 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             "artifact_id": 321, "artifact_name": "registry",
             "zip_sha256": "d" * 64, "byte_length": 1,
         }
+        reconciliation = {
+            "artifact_id": 654, "artifact_name": "reconciliation",
+            "zip_sha256": "e" * 64, "byte_length": 1,
+            "report_path": "g3-execution-reconciliation.json",
+            "report_sha256": "f" * 64, "report_byte_length": 10,
+            "finding_count": 0, "registry_event_count": 3,
+            "registered_execution_attempt_count": 1, "mode": "read_only",
+        }
         registry = {
             "events_path": "events.jsonl", "events_sha256": chain["events_sha256"],
             "byte_length": len(events_raw), "event_count": chain["event_count"],
@@ -148,6 +156,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         registrations = [{"experiment_id": experiment_id, "spec_sha256": experiment_id}]
         identity = {
             "source_identity": source, "artifact_identity": artifact,
+            "reconciliation_identity": reconciliation,
             "registry_identity": registry, "registration_inventory": registrations,
         }
         envelope = {
@@ -166,6 +175,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
 
     def test_source_archive_verifies_registration_bytes_and_zip_transport(self):
         import hashlib
+        import json
         from lottery.source_history import verify_source_archive
         from lottery.subset_model.artifact import parse_json_strict
 
@@ -219,8 +229,29 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             "artifact_id": 5, "artifact_name": "source",
             "zip_sha256": sha256(zip_raw), "byte_length": len(zip_raw),
         }
+        report = {
+            "schema": "lottery.experiment-execution-reconciliation/v1",
+            "mode": "read_only", "repository": "owner/repo", "repository_id": "1",
+            "workflow_id": 2, "workflow_path": ".github/workflows/test.yml",
+            "finding_count": 0, "registry_event_count": 3,
+            "registered_execution_attempt_count": 1, "findings": [],
+        }
+        report_raw = json.dumps(report, sort_keys=True, separators=(",", ":")).encode()
+        recon_stream = io.BytesIO()
+        with zipfile.ZipFile(recon_stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("g3-execution-reconciliation.json", report_raw)
+        recon_zip = recon_stream.getvalue()
+        reconciliation = {
+            "artifact_id": 6, "artifact_name": "reconciliation",
+            "zip_sha256": sha256(recon_zip), "byte_length": len(recon_zip),
+            "report_path": "g3-execution-reconciliation.json",
+            "report_sha256": sha256(report_raw), "report_byte_length": len(report_raw),
+            "finding_count": 0, "registry_event_count": 3,
+            "registered_execution_attempt_count": 1, "mode": "read_only",
+        }
         identity = {
             "source_identity": source, "artifact_identity": artifact,
+            "reconciliation_identity": reconciliation,
             "registry_identity": registry, "registration_inventory": registrations,
         }
         envelope = {
@@ -228,7 +259,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             **identity, "attempt_inventory": derive_attempt_inventory(events_raw),
             "source_registry_import_id": sha256(canonicalize(identity)),
         }
-        verified = verify_source_archive(zip_raw, envelope)
+        verified = verify_source_archive(zip_raw, envelope, recon_zip)
         self.assertEqual(verified["attempt_count"], 1)
         self.assertEqual(verified["registration_object_sha256"][experiment_id], sha256(registration_raw))
 
