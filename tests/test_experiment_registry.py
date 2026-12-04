@@ -1082,5 +1082,96 @@ class ExperimentRegistryTests(unittest.TestCase):
         )
 
 
+    def test_source_history_import_is_append_only_idempotent_and_consumes_budget(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        envelope, source_zip, reconciliation_zip = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+        )
+        receipt = self.registry.import_source_history(
+            envelope=envelope, source_archive=source_zip,
+            reconciliation_archive=reconciliation_zip, actor="test-suite",
+        )
+        self.assertEqual(receipt["newly_imported_attempt_count"], 1)
+        self.assertEqual(receipt["deduplicated_attempt_count"], 0)
+        snapshot = self.registry.snapshot()
+        attempt = snapshot["experiments"][registered["experiment_id"]]["attempts"]["source-attempt-001"]
+        self.assertEqual(attempt["status"], "runner_error")
+        self.assertTrue(attempt["imported_history"])
+        self.assertEqual(snapshot["event_count"], 2)
+
+        resumed = self.registry.import_source_history(
+            envelope=envelope, source_archive=source_zip,
+            reconciliation_archive=reconciliation_zip, actor="test-suite",
+        )
+        self.assertEqual(resumed["source_registry_import_id"], receipt["source_registry_import_id"])
+        self.assertEqual(self.registry.snapshot()["event_count"], 2)
+        with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
+            self.registry.start_trial(
+                experiment_id=registered["experiment_id"],
+                attempt_id="budget-after-import",
+                config=spec["trial_plan"][1], actor="test-suite",
+            )
+
+    def test_source_history_semantically_deduplicates_same_attempt_in_later_snapshot(self):
+        spec = experiment_spec(experiment_class="exploratory", outcomes_observed=True)
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        first, first_zip, first_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            snapshot_run_id=context["run_id"], artifact_id=200, archive_marker="snapshot-one",
+        )
+        second, second_zip, second_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            snapshot_run_id=context["run_id"] + 1, artifact_id=201, archive_marker="snapshot-two",
+        )
+        first_receipt = self.registry.import_source_history(
+            envelope=first, source_archive=first_zip,
+            reconciliation_archive=first_recon, actor="test-suite",
+        )
+        second_receipt = self.registry.import_source_history(
+            envelope=second, source_archive=second_zip,
+            reconciliation_archive=second_recon, actor="test-suite",
+        )
+        self.assertEqual(first_receipt["newly_imported_attempt_count"], 1)
+        self.assertEqual(second_receipt["newly_imported_attempt_count"], 0)
+        self.assertEqual(second_receipt["deduplicated_attempt_count"], 1)
+        snapshot = self.registry.snapshot()
+        self.assertEqual(
+            len(snapshot["experiments"][registered["experiment_id"]]["attempts"]), 1
+        )
+        self.assertEqual(len(snapshot["imported_histories"]), 2)
+
+    def test_source_history_conflicting_duplicate_fails_before_ledger_append(self):
+        spec = experiment_spec(experiment_class="exploratory", outcomes_observed=True)
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        first, first_zip, first_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            failure_code="runner_crash", snapshot_run_id=context["run_id"],
+            artifact_id=300, archive_marker="original",
+        )
+        self.registry.import_source_history(
+            envelope=first, source_archive=first_zip,
+            reconciliation_archive=first_recon, actor="test-suite",
+        )
+        conflict, conflict_zip, conflict_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            failure_code="different_failure", snapshot_run_id=context["run_id"] + 1,
+            artifact_id=301, archive_marker="conflict",
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "conflicts with existing immutable history"):
+            self.registry.import_source_history(
+                envelope=conflict, source_archive=conflict_zip,
+                reconciliation_archive=conflict_recon, actor="test-suite",
+            )
+        self.assertEqual(self.registry.snapshot()["event_count"], 2)
+        self.assertEqual(
+            self.registry.snapshot()["experiments"][registered["experiment_id"]]["attempts"]["source-attempt-001"]["failure_code"],
+            "runner_crash",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
