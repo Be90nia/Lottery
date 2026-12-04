@@ -224,6 +224,8 @@ def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
         commit = commits.get(key)
         if terminal.get("execution_id") != (start.get("execution_context") or {}).get("execution_id"):
             raise SourceHistoryError("source terminal execution identity differs from its start")
+        if (terminal.get("terminal_status") == "succeeded") != (commit is not None):
+            raise SourceHistoryError("only succeeded attempts may have an artifact-commit event")
         if commit is not None and (
             commit.get("execution_id") != terminal.get("execution_id")
             or commit.get("result_sha256") != terminal.get("result_sha256")
