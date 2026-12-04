@@ -236,7 +236,6 @@ def source_history_fixture(
     github_verification = {
         "schema": "lottery.github-actions-source-verification/v1",
         "verifier_id": "lottery.github-actions-api-metadata/v1",
-        "verified_at_utc": "2026-12-01T00:00:00+00:00",
         **metadata_body,
         "metadata_sha256": hashlib.sha256(canonicalize(metadata_body)).hexdigest(),
     }
