@@ -194,7 +194,7 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             previous = parse_json_strict(lines[-1])["event_hash"] if lines else "0" * 64
             body = {**body, "prev_event_hash": previous}
             digest = sha256(canonicalize(body))
-            lines.append(canonicalize({**body, "event_hash": digest}) + b"\\n")
+            lines.append(canonicalize({**body, "event_hash": digest}) + b"\n")
 
         common = {
             "schema": "lottery.experiment-event/v1",
