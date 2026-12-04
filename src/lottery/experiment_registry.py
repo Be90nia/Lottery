@@ -20,7 +20,8 @@ from .ledger_lock import ledger_lock
 from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
 from .storage import FileSystemObjectStore, StorageError
 from .source_history import (
-    SourceHistoryError, semantic_attempt_identity, verify_source_archive,
+    SourceHistoryError, semantic_attempt_identity, verify_prefix_extension,
+    verify_source_archive, verify_zip_bytes,
 )
 
 
@@ -504,6 +505,41 @@ class ExperimentRegistry:
             raise ExperimentRegistryError("post-outcome source-history imports must remain exploratory")
         allowed_configs = {_sha(canonicalize(item)) for item in spec["trial_plan"]}
         source_identity = envelope["source_identity"]
+        new_source_zip = self._source_history_archive_path(event["source_zip_sha256"]).read_bytes()
+        new_members = verify_zip_bytes(
+            new_source_zip,
+            expected_sha256=envelope["artifact_identity"]["zip_sha256"],
+            expected_byte_length=envelope["artifact_identity"]["byte_length"],
+        )
+        new_events_raw = new_members["experiment-registry/" + envelope["registry_identity"]["events_path"]]
+        for prior_import_id in imported_histories:
+            prior_envelope = _read_canonical(self._source_history_envelope_path(prior_import_id))
+            prior_source = prior_envelope["source_identity"]
+            same_lineage = (
+                prior_source["repository"] == source_identity["repository"]
+                and prior_source["workflow_id"] == source_identity["workflow_id"]
+                and prior_source["workflow_path"] == source_identity["workflow_path"]
+                and prior_source["ref"] == source_identity["ref"]
+            )
+            if not same_lineage:
+                continue
+            prior_zip = self._source_history_archive_path(
+                prior_envelope["artifact_identity"]["zip_sha256"]
+            ).read_bytes()
+            prior_members = verify_zip_bytes(
+                prior_zip,
+                expected_sha256=prior_envelope["artifact_identity"]["zip_sha256"],
+                expected_byte_length=prior_envelope["artifact_identity"]["byte_length"],
+            )
+            prior_events_raw = prior_members[
+                "experiment-registry/" + prior_envelope["registry_identity"]["events_path"]
+            ]
+            try:
+                verify_prefix_extension(prior_events_raw, new_events_raw)
+            except SourceHistoryError as exc:
+                raise ExperimentRegistryError(
+                    "same-lineage source snapshot is not a byte-identical append-only extension"
+                ) from exc
         deduplicated = 0
         newly_imported = 0
         for item in envelope["attempt_inventory"]:
