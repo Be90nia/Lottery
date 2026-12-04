@@ -263,6 +263,31 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceHistoryError, "missing its LOT-065 receipt bundle"):
             verify_lot065_receipts({}, [attempt])
 
+
+
+    def test_semantic_duplicate_ignores_only_verification_receipt_instance(self):
+        from lottery.source_history import semantic_attempt_identity
+
+        attempt = {
+            "experiment_id": "a" * 64, "attempt_id": "imported-1",
+            "config_sha256": "b" * 64, "execution_id": "c" * 64,
+            "execution_context_sha256": "d" * 64, "producer_commit_sha": "e" * 40,
+            "source_metadata_sha256": "f" * 64,
+            "source_started_at_utc": "2026-12-01T00:00:00+00:00",
+            "source_terminal_at_utc": "2026-12-01T00:10:00+00:00",
+            "source_run_url": "https://github.com/owner/repo/actions/runs/1",
+            "source_artifact_id": 9, "source_artifact_zip_sha256": "1" * 64,
+            "scientific_result_status": "complete_with_explicit_failures",
+            "confirmatory_eligible": False, "terminal_status": "completed_uncommitted",
+            "failure_code": None, "result_sha256": "2" * 64,
+            "artifact_sha256": "3" * 64, "storage_receipts_sha256": None,
+            "output_files": None, "source_verification_receipt_sha256": "4" * 64,
+        }
+        other_receipt = dict(attempt, source_verification_receipt_sha256="5" * 64)
+        self.assertEqual(semantic_attempt_identity(attempt), semantic_attempt_identity(other_receipt))
+        conflict = dict(attempt, source_metadata_sha256="6" * 64)
+        self.assertNotEqual(semantic_attempt_identity(attempt), semantic_attempt_identity(conflict))
+
     def test_zip_rejects_symlinks(self):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
