@@ -255,6 +255,8 @@ def derive_attempt_inventory(events_raw: bytes) -> list[dict[str, Any]]:
             "start_event_id": start["event_id"],
             "terminal_event_id": terminal["event_id"],
             "artifact_commit_event_id": commit.get("event_id") if commit else None,
+            "artifact_commit_event_hash": commit.get("event_hash") if commit else None,
+            "artifact_commit_occurred_at_utc": commit.get("occurred_at_utc") if commit else None,
         })
     return inventory
 
