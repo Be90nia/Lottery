@@ -12,13 +12,14 @@ This import must preserve the original source chain as a separately verifiable o
 
 Introduce a closed schema `lottery.experiment-source-history-import/v1`. One canonical envelope per source snapshot contains:
 
-- Source identity: repository full name and numeric ID, workflow ID/path, run ID/attempt, branch/ref and checked-out SHA.
-- GitHub artifact identity: artifact ID/name, exact ZIP SHA-256 and byte length, created/expired metadata.
-- Exact source registry identity: source `events.jsonl` SHA-256 and byte length, event count, source registry schema/runtime identity.
+- Source identity: repository full name and numeric ID, workflow ID/path, run ID/attempt/number, event, branch/ref, checked-out SHA, and run URL.
+- GitHub metadata verification receipt: exact run metadata, both artifact metadata records, evaluator/reconciliation job IDs and successful conclusions, plus a canonical metadata digest. The receipt is deterministic across retries; the append event records the import time.
+- Primary and reconciliation artifact identities: artifact ID/name, exact ZIP SHA-256 and byte length, and exact reconciliation-report SHA-256/byte length and read-only counts.
+- Exact source registry identity: source `events.jsonl` SHA-256 and byte length, event count, head event hash, source registry schema/runtime identity.
 - Exact source registration inventory: experiment IDs and canonical registration/spec digests.
 - Recomputed attempt inventory: experiment ID, attempt ID, config digest, execution ID/context, source start/terminal timestamps, terminal status/failure code, result/artifact digests, and artifact-commit event identity where present.
 - Source storage-receipt bundle digest and exact output filename set for committed executions.
-- Deterministic `source_registry_import_id`: SHA-256 over canonical source identity + ZIP digest + event-log digest + source registration inventory.
+- Deterministic `source_registry_import_id`: SHA-256 over canonical source identity + primary ZIP identity + reconciliation ZIP/report identity + event-log identity + source registration inventory. The GitHub verification receipt is bound by the envelope digest but its receipt-instance metadata is excluded from the deterministic import ID.
 
 The envelope references immutable content-addressed copies of the original ZIP, source event log, registration files, verification metadata, and source reconciliation report. File writes use no-clobber semantics and verify bytes after writing.
 
@@ -34,7 +35,7 @@ The envelope references immutable content-addressed copies of the original ZIP, 
 
 ## Append-only destination semantics
 
-Add one new event type `source_history_imported` to the destination hash chain. The event binds the import ID, source envelope digest, source ZIP digest, source event-log digest, and exact source attempt inventory digest. Source event bytes remain nested immutable evidence and are never spliced into the destination chain.
+Add one new event type `source_history_imported` to the destination hash chain. The event binds the import ID, source envelope digest, primary source ZIP digest, reconciliation ZIP digest, exact registration inventory digest, and exact source attempt inventory digest. Replay re-verifies the GitHub metadata receipt, both archives, source event chain, registrations, and LOT-065 receipts. Source event bytes remain nested immutable evidence and are never spliced into the destination chain.
 
 Replay independently resolves every referenced object, revalidates the envelope and source chain, and recomputes its attempt projection. Imported attempts are exposed in a separate `imported_histories` projection; local attempts remain in `attempts`. Reconciliation/global accounting includes both, while preserving origin and source timestamps.
 
@@ -69,3 +70,15 @@ Stage all source objects and the canonical envelope first. Verify the staged byt
 ## Explicit non-goals
 
 No full evaluator rerun, no historical registration/event/artifact mutation, no LOT-042 access, no threshold relaxation, no Champion mutation, no model promotion, no serving activation, and no claim of predictive advantage. The G3-02 scientific result remains exploratory and fails its front-zone EWMA non-regression gate.
+
+
+## Implemented verification and controlled entry point
+
+The isolated branch now contains:
+
+- `src/lottery/source_history.py`: bounded ZIP verification, closed event-schema/hash-chain replay, exact registration-object checks, source reconciliation artifact binding, LOT-065 success-receipt verification, prefix-extension verification, and semantic attempt identity.
+- `ExperimentRegistry.import_source_history`: immutable source envelope/archive storage, one append-only `source_history_imported` event, replay projection, semantic duplicate handling, and v2 budget accounting.
+- `scripts/import_g3_source_history.py`: pinned GitHub API verification for source run `45570018071`, primary artifact `15030369396`, reconciliation artifact `15032087697`, and G3-02 destination baseline run `45977484082`. Default mode is dry-run; `--apply` is required to append.
+- `.github/workflows/g3-source-history-import.yml`: manual-only workflow on the isolated import branch. It does not run the evaluator. Its `apply` input defaults to false and its Actions permission is scoped read-only.
+
+No import workflow has been dispatched. The source and destination artifacts remain unchanged until an explicit apply dispatch is approved and completed.
