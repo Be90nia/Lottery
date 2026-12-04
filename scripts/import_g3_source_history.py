@@ -44,6 +44,8 @@ SOURCE_RECONCILIATION_ARTIFACT_ID = 15032087697
 SOURCE_RECONCILIATION_ARTIFACT_NAME = "g3-execution-reconciliation-attempt-1"
 SOURCE_RECONCILIATION_ARTIFACT_SIZE = 5287
 SOURCE_RECONCILIATION_ARTIFACT_SHA256 = "874810d62cf8361174208e1f7378735f2724fed47f4b5b527629a2e4983cb48d"
+SOURCE_EVALUATOR_JOB_ID = 139180975132
+SOURCE_RECONCILIATION_JOB_ID = 139269642756
 
 DESTINATION_RUN_ID = 45977484082
 DESTINATION_RUN_ATTEMPT = 1
@@ -175,6 +177,8 @@ def _verify_source_github_metadata(token: str):
     evaluator = by_name.get("full-rolling-origin")
     reconciliation_job = by_name.get("reconcile")
     if (evaluator is None or reconciliation_job is None
+            or evaluator.get("id") != SOURCE_EVALUATOR_JOB_ID
+            or reconciliation_job.get("id") != SOURCE_RECONCILIATION_JOB_ID
             or evaluator.get("status") != "completed" or evaluator.get("conclusion") != "success"
             or reconciliation_job.get("status") != "completed"
             or reconciliation_job.get("conclusion") != "success"):
