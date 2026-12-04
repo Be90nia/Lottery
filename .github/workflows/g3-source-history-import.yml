@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: g3-source-history-import-\${{ github.ref }}
+  group: g3-source-history-import-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -46,15 +46,15 @@ jobs:
           path: .
           repository: Be90nia/Lottery
           run-id: 45977484082
-          github-token: \${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify source evidence and optionally append one import event
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "\${{ inputs.apply }}" == "true" ]]; then
+          if [[ "${{ inputs.apply }}" == "true" ]]; then
             python scripts/import_g3_source_history.py --registry-root experiment-registry --apply
           else
             python scripts/import_g3_source_history.py --registry-root experiment-registry
@@ -62,7 +62,7 @@ jobs:
 
       - name: Read-only post-import reconciliation
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python scripts/reconcile_experiment_executions.py \
             --registry-root experiment-registry \
@@ -72,7 +72,7 @@ jobs:
         if: inputs.apply
         uses: actions/upload-artifact@v4
         with:
-          name: g3-source-history-imported-attempt-\${{ github.run_attempt }}
+          name: g3-source-history-imported-attempt-${{ github.run_attempt }}
           path: |
             experiment-registry/
             experiment-storage/
