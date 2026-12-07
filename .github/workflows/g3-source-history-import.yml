@@ -56,6 +56,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify source evidence and optionally append one import event
+        id: import-source-history
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -76,7 +77,7 @@ jobs:
             --output g3-execution-reconciliation.json
 
       - name: Upload immutable merged registry evidence
-        if: always() && inputs.apply
+        if: always() && inputs.apply && steps.import-source-history.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: g3-source-history-imported-attempt-${{ github.run_attempt }}
