@@ -17,6 +17,12 @@ from typing import Any
 from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
 
 
+# The audited LOT-064 G3 source archive expands to 2,054,390,430 bytes.
+# Keep the generic ZIP verifier capped at 1 GiB; only source-history replay
+# opts into this separately bounded, source-specific ceiling.
+SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES = 2_250_000_000
+
+
 class SourceHistoryError(ValueError):
     """Raised when source-history bytes or their declared identity are invalid."""
 
