@@ -609,15 +609,33 @@ def verify_reconciliation_findings_projection(
 
 
 def verify_source_archive(
-    raw: bytes, envelope: dict[str, Any], reconciliation_raw: bytes | None = None
+    raw: bytes,
+    envelope: dict[str, Any],
+    reconciliation_raw: bytes | None = None,
+    *,
+    verified_primary_members: dict[str, bytes] | None = None,
+    max_uncompressed_bytes: int = 1_073_741_824,
 ) -> dict[str, Any]:
-    """Verify primary ZIP, separate read-only reconciliation artifact, and envelope together."""
+    """Verify primary ZIP, separate read-only reconciliation artifact, and envelope together.
+
+    Internal callers may pass members already extracted by verify_zip_bytes to
+    avoid a second multi-gigabyte decompression. The raw transport digest and
+    byte length are still checked before those members are trusted.
+    """
     artifact = envelope.get("artifact_identity", {})
-    members = verify_zip_bytes(
-        raw,
-        expected_sha256=artifact.get("zip_sha256"),
-        expected_byte_length=artifact.get("byte_length"),
-    )
+    if verified_primary_members is None:
+        members = verify_zip_bytes(
+            raw,
+            expected_sha256=artifact.get("zip_sha256"),
+            expected_byte_length=artifact.get("byte_length"),
+            max_uncompressed_bytes=max_uncompressed_bytes,
+        )
+    else:
+        if (not isinstance(verified_primary_members, dict)
+                or len(raw) != artifact.get("byte_length")
+                or sha256(raw) != artifact.get("zip_sha256")):
+            raise SourceHistoryError("preverified source ZIP members are not bound to the declared transport")
+        members = verified_primary_members
     events_path = "experiment-registry/" + envelope["registry_identity"]["events_path"]
     if events_path not in members:
         raise SourceHistoryError("source archive is missing its declared experiment registry event log")
