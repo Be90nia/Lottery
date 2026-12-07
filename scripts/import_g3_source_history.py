@@ -19,7 +19,8 @@ from typing import Any
 
 from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
 from lottery.source_history import (
-    derive_attempt_inventory, verify_event_chain, verify_source_archive,
+    SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES, derive_attempt_inventory,
+    verify_event_chain, verify_source_archive,
     verify_reconciliation_findings_projection, verify_zip_bytes,
 )
 from lottery.subset_model.artifact import canonicalize
@@ -62,12 +63,6 @@ DESTINATION_EVENTS_SHA256 = "6597df5187504aabab497c30961b941fd2bc6e74be9b873d987
 PARENT_EXPERIMENT_ID = "29c9862ab6cb56d0aed0bcfa4eb34fc50bd2e5224b67e4398aba855f5407dce9"
 PARENT_REGISTRATION_SIZE = 24798
 PARENT_REGISTRATION_SHA256 = "bbf38b49f88b5e22b7c64ae14399244e650ecaa95b661962848944c4483f5998"
-
-# The pinned 190 MB source ZIP expands to ~2.055 GB because it retains
-# immutable staging and object-store evidence. Keep the generic ZIP verifier's
-# 1 GiB default; grant this exact audited source path a separate hard ceiling.
-SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 2_250_000_000
-
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -340,7 +335,7 @@ def _build_envelope(
         primary_zip,
         expected_sha256=SOURCE_PRIMARY_ARTIFACT_SHA256,
         expected_byte_length=SOURCE_PRIMARY_ARTIFACT_SIZE,
-        max_uncompressed_bytes=SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES,
+        max_uncompressed_bytes=SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES,
     )
     events_raw = primary_members.get("experiment-registry/events.jsonl")
     if events_raw is None:
