@@ -977,7 +977,10 @@ class ExperimentRegistry:
         if not isinstance(actor, str) or not actor:
             raise ValueError("actor must be a non-empty string")
         try:
-            verified = verify_source_archive(source_archive, envelope, reconciliation_archive)
+            verified = verify_source_archive(
+                source_archive, envelope, reconciliation_archive,
+                max_uncompressed_bytes=SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES,
+            )
         except SourceHistoryError as exc:
             raise ExperimentRegistryError("source-history archive verification failed") from exc
         envelope_raw = canonicalize(envelope)
