@@ -113,6 +113,20 @@ class SourceHistoryVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceHistoryError, "mismatch"):
             verify_zip_bytes(raw, expected_sha256="0" * 64, expected_byte_length=len(raw))
 
+    def test_zip_uncompressed_limit_is_explicit_and_enforced(self):
+        stream = io.BytesIO()
+        payload = b"eight-bytes"
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("payload.bin", payload)
+        raw = stream.getvalue()
+        kwargs = {"expected_sha256": sha256(raw), "expected_byte_length": len(raw)}
+        with self.assertRaisesRegex(SourceHistoryError, "uncompressed-size limit"):
+            verify_zip_bytes(raw, **kwargs, max_uncompressed_bytes=len(payload) - 1)
+        self.assertEqual(
+            verify_zip_bytes(raw, **kwargs, max_uncompressed_bytes=len(payload))["payload.bin"],
+            payload,
+        )
+
     def test_zip_rejects_traversal_and_duplicate_paths(self):
         for names in (("../escape", "safe"), ("same", "same")):
             stream = io.BytesIO()
@@ -300,6 +314,13 @@ class SourceHistoryVerificationTests(unittest.TestCase):
             })),
         }
         verified = verify_source_archive(zip_raw, envelope, recon_zip)
+        preverified_members = verify_zip_bytes(
+            zip_raw, expected_sha256=sha256(zip_raw), expected_byte_length=len(zip_raw)
+        )
+        reused = verify_source_archive(
+            zip_raw, envelope, recon_zip, verified_primary_members=preverified_members
+        )
+        self.assertEqual(reused["attempt_count"], 1)
         self.assertEqual(verified["attempt_count"], 1)
         self.assertEqual(verified["registration_object_sha256"][experiment_id], sha256(registration_raw))
 
