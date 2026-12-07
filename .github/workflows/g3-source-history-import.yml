@@ -28,7 +28,7 @@ jobs:
       - name: Enforce dedicated branch and audited implementation revision
         shell: bash
         env:
-          EXPECTED_IMPLEMENTATION_SHA: c36719b0892782ebcefc2c3b6e5ca5274936ef8b
+          EXPECTED_IMPLEMENTATION_SHA: e780774dd0163e813bc0d2d0468c3cbd8538cf87
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/feat/lot064-g3-source-history-import"
@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: Be90nia/Lottery
-          ref: c36719b0892782ebcefc2c3b6e5ca5274936ef8b
+          ref: e780774dd0163e813bc0d2d0468c3cbd8538cf87
           persist-credentials: false
 
       - name: Set up Python
