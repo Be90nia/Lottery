@@ -63,6 +63,11 @@ PARENT_EXPERIMENT_ID = "29c9862ab6cb56d0aed0bcfa4eb34fc50bd2e5224b67e4398aba855f
 PARENT_REGISTRATION_SIZE = 24798
 PARENT_REGISTRATION_SHA256 = "bbf38b49f88b5e22b7c64ae14399244e650ecaa95b661962848944c4483f5998"
 
+# The pinned 190 MB source ZIP expands to ~2.055 GB because it retains
+# immutable staging and object-store evidence. Keep the generic ZIP verifier's
+# 1 GiB default; grant this exact audited source path a separate hard ceiling.
+SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 2_250_000_000
+
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -335,6 +340,7 @@ def _build_envelope(
         primary_zip,
         expected_sha256=SOURCE_PRIMARY_ARTIFACT_SHA256,
         expected_byte_length=SOURCE_PRIMARY_ARTIFACT_SIZE,
+        max_uncompressed_bytes=SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES,
     )
     events_raw = primary_members.get("experiment-registry/events.jsonl")
     if events_raw is None:
@@ -407,7 +413,10 @@ def _build_envelope(
         "attempt_inventory": derive_attempt_inventory(events_raw),
         "source_registry_import_id": _sha(canonicalize(identity)),
     }
-    verified = verify_source_archive(primary_zip, envelope, reconciliation_zip)
+    verified = verify_source_archive(
+        primary_zip, envelope, reconciliation_zip,
+        verified_primary_members=primary_members,
+    )
     unbound_findings = verify_reconciliation_findings_projection(
         report, envelope["attempt_inventory"],
         verified["lot065_receipt_audit"]["unreferenced_receipt_bundles"],
