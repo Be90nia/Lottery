@@ -1129,16 +1129,26 @@ class ExperimentRegistryTests(unittest.TestCase):
             registry_module, "verify_source_archive",
             wraps=registry_module.verify_source_archive,
         ) as replay_verifier:
-            receipt = self.registry.import_source_history(
-                envelope=envelope, source_archive=source_zip,
-                reconciliation_archive=reconciliation_zip, actor="test-suite",
-            )
+            with patch.object(
+                registry_module, "verify_zip_bytes",
+                wraps=registry_module.verify_zip_bytes,
+            ) as registry_zip_verifier:
+                receipt = self.registry.import_source_history(
+                    envelope=envelope, source_archive=source_zip,
+                    reconciliation_archive=reconciliation_zip, actor="test-suite",
+                )
         self.assertGreaterEqual(len(replay_verifier.call_args_list), 3)
         self.assertTrue(all(
             call.kwargs.get("max_uncompressed_bytes")
             == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
             for call in replay_verifier.call_args_list
         ), "import entry, append preflight, and registry replay must all use the dedicated bounded source-history ZIP ceiling")
+        self.assertGreaterEqual(len(registry_zip_verifier.call_args_list), 2)
+        self.assertTrue(all(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in registry_zip_verifier.call_args_list
+        ), "source snapshot and append-only prior-snapshot replay must use the dedicated bounded ZIP ceiling")
         self.assertEqual(receipt["newly_imported_attempt_count"], 1)
         self.assertEqual(receipt["deduplicated_attempt_count"], 0)
         snapshot = self.registry.snapshot()
