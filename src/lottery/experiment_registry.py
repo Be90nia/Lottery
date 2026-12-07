@@ -20,8 +20,8 @@ from .ledger_lock import ledger_lock
 from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
 from .storage import FileSystemObjectStore, StorageError
 from .source_history import (
-    SourceHistoryError, semantic_attempt_identity, verify_prefix_extension,
-    verify_source_archive, verify_zip_bytes,
+    SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES, SourceHistoryError,
+    semantic_attempt_identity, verify_prefix_extension, verify_source_archive, verify_zip_bytes,
 )
 
 
@@ -467,7 +467,10 @@ class ExperimentRegistry:
                 or _sha(reconciliation_zip) != event["reconciliation_zip_sha256"]):
             raise ExperimentRegistryError("source-history import immutable object digest mismatch")
         try:
-            verified = verify_source_archive(source_zip, envelope, reconciliation_zip)
+            verified = verify_source_archive(
+                source_zip, envelope, reconciliation_zip,
+                max_uncompressed_bytes=SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES,
+            )
         except SourceHistoryError as exc:
             raise ExperimentRegistryError("source-history import evidence failed independent replay verification") from exc
         attempt_inventory = envelope["attempt_inventory"]
