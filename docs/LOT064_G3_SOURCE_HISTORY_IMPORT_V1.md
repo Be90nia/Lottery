@@ -26,7 +26,7 @@ The envelope references immutable content-addressed copies of the original ZIP, 
 ## Verification before append
 
 1. Fetch live GitHub run, attempt, job, and artifact metadata. Require exact repository/workflow/run/attempt/ref/SHA/artifact identity; require artifact not expired and exact artifact name, ZIP digest, and byte length.
-2. Verify downloaded ZIP SHA-256 and byte length before extraction. Reject unsafe paths, duplicate ZIP members, symlinks, traversal, and unlisted/unexpected evidence files.
+2. Verify downloaded ZIP SHA-256 and byte length before extraction. Reject unsafe paths, duplicate ZIP members, symlinks, traversal, and unlisted/unexpected evidence files. The pinned primary source ZIP is 190,998,705 bytes and expands to 2,054,390,430 bytes; the import path therefore applies a source-specific 2.25 GB uncompressed ceiling while retaining the generic verifier's 1 GiB default. The already-verified extracted member map is reused for subsequent archive checks to avoid a second full decompression.
 3. Parse source event log using strict JSON/JCS; validate every closed event schema, UTC timestamp, previous hash, event hash, and unique event identity.
 4. Rebuild source registry projection using the source registration/spec bytes and existing LOT-065 verifier. Validate all registration hashes and all trial-start/terminal pairings.
 5. For every successful execution, independently verify artifact-commit event, receipt bundle, each stage/semantic-validation/commit/publication/read-back receipt, pointer cross-link, object byte length and SHA-256, exact manifest output coverage, and source workflow evaluator job success.
