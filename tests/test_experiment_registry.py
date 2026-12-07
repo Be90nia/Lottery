@@ -1133,11 +1133,12 @@ class ExperimentRegistryTests(unittest.TestCase):
                 envelope=envelope, source_archive=source_zip,
                 reconciliation_archive=reconciliation_zip, actor="test-suite",
             )
-        self.assertTrue(any(
+        self.assertGreaterEqual(len(replay_verifier.call_args_list), 3)
+        self.assertTrue(all(
             call.kwargs.get("max_uncompressed_bytes")
             == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
             for call in replay_verifier.call_args_list
-        ), "registry replay must use the dedicated bounded source-history ZIP ceiling")
+        ), "import entry, append preflight, and registry replay must all use the dedicated bounded source-history ZIP ceiling")
         self.assertEqual(receipt["newly_imported_attempt_count"], 1)
         self.assertEqual(receipt["deduplicated_attempt_count"], 0)
         snapshot = self.registry.snapshot()
