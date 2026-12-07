@@ -1123,10 +1123,21 @@ class ExperimentRegistryTests(unittest.TestCase):
         envelope, source_zip, reconciliation_zip = source_history_fixture(
             self.registry, registered["experiment_id"], spec, context,
         )
-        receipt = self.registry.import_source_history(
-            envelope=envelope, source_archive=source_zip,
-            reconciliation_archive=reconciliation_zip, actor="test-suite",
-        )
+        from unittest.mock import patch
+        from lottery import experiment_registry as registry_module
+        with patch.object(
+            registry_module, "verify_source_archive",
+            wraps=registry_module.verify_source_archive,
+        ) as replay_verifier:
+            receipt = self.registry.import_source_history(
+                envelope=envelope, source_archive=source_zip,
+                reconciliation_archive=reconciliation_zip, actor="test-suite",
+            )
+        self.assertTrue(any(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in replay_verifier.call_args_list
+        ), "registry replay must use the dedicated bounded source-history ZIP ceiling")
         self.assertEqual(receipt["newly_imported_attempt_count"], 1)
         self.assertEqual(receipt["deduplicated_attempt_count"], 0)
         snapshot = self.registry.snapshot()
