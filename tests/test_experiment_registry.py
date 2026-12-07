@@ -1186,10 +1186,22 @@ class ExperimentRegistryTests(unittest.TestCase):
             envelope=first, source_archive=first_zip,
             reconciliation_archive=first_recon, actor="test-suite",
         )
-        second_receipt = self.registry.import_source_history(
-            envelope=second, source_archive=second_zip,
-            reconciliation_archive=second_recon, actor="test-suite",
-        )
+        from unittest.mock import patch
+        from lottery import experiment_registry as registry_module
+        with patch.object(
+            registry_module, "verify_zip_bytes",
+            wraps=registry_module.verify_zip_bytes,
+        ) as prior_snapshot_verifier:
+            second_receipt = self.registry.import_source_history(
+                envelope=second, source_archive=second_zip,
+                reconciliation_archive=second_recon, actor="test-suite",
+            )
+        self.assertGreaterEqual(len(prior_snapshot_verifier.call_args_list), 2)
+        self.assertTrue(all(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in prior_snapshot_verifier.call_args_list
+        ), "both current and prior same-lineage snapshots must use the dedicated bounded ZIP ceiling")
         self.assertEqual(first_receipt["newly_imported_attempt_count"], 1)
         self.assertEqual(second_receipt["newly_imported_attempt_count"], 0)
         self.assertEqual(second_receipt["deduplicated_attempt_count"], 1)
