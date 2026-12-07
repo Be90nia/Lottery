@@ -513,6 +513,7 @@ class ExperimentRegistry:
             new_source_zip,
             expected_sha256=envelope["artifact_identity"]["zip_sha256"],
             expected_byte_length=envelope["artifact_identity"]["byte_length"],
+            max_uncompressed_bytes=SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES,
         )
         new_events_raw = new_members["experiment-registry/" + envelope["registry_identity"]["events_path"]]
         for prior_import_id in imported_histories:
@@ -533,6 +534,7 @@ class ExperimentRegistry:
                 prior_zip,
                 expected_sha256=prior_envelope["artifact_identity"]["zip_sha256"],
                 expected_byte_length=prior_envelope["artifact_identity"]["byte_length"],
+                max_uncompressed_bytes=SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES,
             )
             prior_events_raw = prior_members[
                 "experiment-registry/" + prior_envelope["registry_identity"]["events_path"]
