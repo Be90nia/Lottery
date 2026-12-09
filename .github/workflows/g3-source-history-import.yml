@@ -31,10 +31,11 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/feat/lot064-g3-source-history-import"
 
-      - name: Checkout import implementation
+      - name: Checkout audited import implementation
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: feat/lot064-g3-source-history-import
+          repository: Be90nia/Lottery
+          ref: e780774dd0163e813bc0d2d0468c3cbd8538cf87
           persist-credentials: false
 
       - name: Set up Python
@@ -52,8 +53,10 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify source evidence and optionally append one import event
+        id: import-source-history
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}/src
         shell: bash
         run: |
           set -euo pipefail
@@ -66,13 +69,14 @@ jobs:
       - name: Read-only post-import reconciliation
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}/src
         run: |
           python scripts/reconcile_experiment_executions.py \
             --registry-root experiment-registry \
             --output g3-execution-reconciliation.json
 
       - name: Upload immutable merged registry evidence
-        if: always() && inputs.apply
+        if: always() && inputs.apply && steps.import-source-history.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: g3-source-history-imported-attempt-${{ github.run_attempt }}
