@@ -336,6 +336,19 @@ jobs:
                   or historical_attempt.get("execution_id") == attempt.get("execution_id")):
               raise SystemExit("historical optimizer child and live calibration child must remain separate experiments/executions")
           experiment_spec = snapshot["experiments"][current_experiment_id]["registration"]["spec"]
+          if experiment_spec.get("schema") == "lottery.experiment-preregistration/v2":
+              budget = experiment_spec.get("execution_budget")
+              experiment_attempts = snapshot["experiments"][current_experiment_id]["attempts"]
+              if not isinstance(budget, dict):
+                  raise SystemExit("v2 experiment registration is missing its immutable execution budget")
+              if len(experiment_attempts) > budget["max_total_trial_starts"]:
+                  raise SystemExit("registered experiment-wide trial-start budget was exceeded")
+              per_trial_counts = {}
+              for registered_attempt in experiment_attempts.values():
+                  trial_id = registered_attempt.get("trial_id")
+                  per_trial_counts[trial_id] = per_trial_counts.get(trial_id, 0) + 1
+              if any(count > budget["max_attempts_per_trial"] for count in per_trial_counts.values()):
+                  raise SystemExit("registered per-trial attempt budget was exceeded")
           if (experiment_spec.get("experiment_name") != "LOT055-CP-CALIBRATION-DIAG-20261127-G3-02"
                   or experiment_spec.get("experiment_class") != "exploratory"
                   or experiment_spec.get("outcomes_observed") is not True
