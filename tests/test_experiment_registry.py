@@ -1,6 +1,10 @@
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import io
 import zipfile
@@ -1239,6 +1243,93 @@ class ExperimentRegistryTests(unittest.TestCase):
         self.assertEqual(
             self.registry.snapshot()["experiments"][registered["experiment_id"]]["attempts"]["source-attempt-001"]["failure_code"],
             "runner_crash",
+        )
+
+
+    def test_v2_budget_allows_only_one_concurrent_distinct_attempt_start(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        experiment_id = registered["experiment_id"]
+        registry_root = Path(self.temp.name) / "experiments"
+        gate = Path(self.temp.name) / "release-workers"
+        worker_code = r"""
+import json
+import sys
+import time
+from pathlib import Path
+from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+
+root, experiment_id, attempt_id, gate, ready = sys.argv[1:]
+ready_path = Path(ready)
+ready_path.write_text("ready", encoding="utf-8")
+deadline = time.monotonic() + 15
+while not Path(gate).exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("barrier timeout")
+    time.sleep(0.01)
+registry = ExperimentRegistry(Path(root))
+try:
+    result = registry.start_trial(
+        experiment_id=experiment_id,
+        attempt_id=attempt_id,
+        config={"regularization_lambda": 1.0, "optimizer": "lbfgs"},
+        actor="concurrent-budget-test",
+    )
+    print(json.dumps({"status": "started", "attempt_id": result["attempt_id"]}))
+except ExperimentRegistryError as exc:
+    print(json.dumps({"status": "rejected", "error": str(exc)}))
+"""
+        workers = []
+        try:
+            for attempt_id in ("concurrent-a", "concurrent-b"):
+                ready = Path(self.temp.name) / (attempt_id + ".ready")
+                workers.append(subprocess.Popen(
+                    [
+                        sys.executable, "-c", worker_code,
+                        str(registry_root), experiment_id, attempt_id,
+                        str(gate), str(ready),
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True,
+                ))
+            deadline = time.monotonic() + 15
+            ready_paths = [
+                Path(self.temp.name) / "concurrent-a.ready",
+                Path(self.temp.name) / "concurrent-b.ready",
+            ]
+            while not all(path.exists() for path in ready_paths):
+                if time.monotonic() >= deadline:
+                    self.fail("concurrent registry workers did not reach the start barrier")
+                time.sleep(0.01)
+            gate.touch()
+            results = []
+            for worker in workers:
+                stdout, stderr = worker.communicate(timeout=30)
+                self.assertEqual(worker.returncode, 0, stderr)
+                results.append(json.loads(stdout.strip()))
+        finally:
+            for worker in workers:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait()
+
+        self.assertEqual(
+            sorted(item["status"] for item in results),
+            ["rejected", "started"],
+        )
+        rejected = next(item for item in results if item["status"] == "rejected")
+        self.assertIn("execution budget exhausted", rejected["error"])
+        snapshot = self.registry.snapshot()
+        attempts = snapshot["experiments"][experiment_id]["attempts"]
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(
+            set(attempts),
+            {next(item["attempt_id"] for item in results if item["status"] == "started")},
+        )
+        self.assertEqual(
+            sum(event["event_type"] == "trial_started"
+                for event in self.registry._read_events()),
+            1,
         )
 
 
