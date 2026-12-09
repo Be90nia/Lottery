@@ -2,6 +2,8 @@ import hashlib
 import json
 import tempfile
 import unittest
+import io
+import zipfile
 from pathlib import Path
 
 from lottery.experiment_registry import (
@@ -16,6 +18,7 @@ from lottery.experiment_registry import (
 )
 from lottery.execution_context import execution_context_from_env
 from lottery.subset_model.artifact import canonicalize
+from lottery.source_history import derive_attempt_inventory, verify_event_chain
 
 
 def digest(label):
@@ -92,6 +95,165 @@ def budgeted_experiment_spec():
     }
     return spec
 
+
+
+
+def source_history_fixture(
+    registry, experiment_id, spec, context, *,
+    failure_code="runner_crash", snapshot_run_id=None, artifact_id=100,
+    archive_marker="source", snapshot_branch=None,
+):
+    """Build a tiny immutable source ZIP + separate read-only reconciliation ZIP."""
+    snapshot_run_id = snapshot_run_id or context["run_id"]
+    source = {
+        "repository": context["repository"],
+        "repository_id": int(context["repository_id"]),
+        "workflow_id": context["workflow_id"],
+        "workflow_path": context["workflow_path"],
+        "run_id": snapshot_run_id,
+        "run_attempt": 1,
+        "run_number": 1,
+        "event": context["event_name"],
+        "ref": f"refs/heads/{snapshot_branch}" if snapshot_branch else context["ref"],
+        "sha": context["sha"],
+        "run_url": f"https://github.com/{context['repository']}/actions/runs/{snapshot_run_id}",
+    }
+    registration_raw = registry._registration_path(experiment_id).read_bytes()
+    lines = []
+    previous = "0" * 64
+
+    def append(body):
+        nonlocal previous
+        event_body = {**body, "prev_event_hash": previous}
+        event_hash = hashlib.sha256(canonicalize(event_body)).hexdigest()
+        lines.append(canonicalize({**event_body, "event_hash": event_hash}) + b"\n")
+        previous = event_hash
+
+    common = {
+        "schema": EVENT_SCHEMA,
+        "occurred_at_utc": "2026-12-01T00:00:00+00:00",
+        "actor": "source-workflow",
+        "experiment_id": experiment_id,
+    }
+    append({
+        **common, "event_id": f"register:{experiment_id}",
+        "event_type": "experiment_registered", "approval_sha256": None,
+    })
+    attempt_id = "source-attempt-001"
+    config_sha = hashlib.sha256(canonicalize(spec["trial_plan"][0])).hexdigest()
+    append({
+        **common, "event_id": f"start:{attempt_id}", "event_type": "trial_started",
+        "attempt_id": attempt_id, "config_sha256": config_sha,
+        "execution_context": context, "approval_sha256": None,
+    })
+    append({
+        **{**common, "occurred_at_utc": "2026-12-01T00:10:00+00:00"},
+        "event_id": f"finish:{attempt_id}", "event_type": "trial_finished",
+        "attempt_id": attempt_id, "terminal_status": "runner_error",
+        "artifact_sha256": None, "result_sha256": None,
+        "failure_code": failure_code, "execution_id": context["execution_id"],
+    })
+    events_raw = b"".join(lines)
+    chain = verify_event_chain(events_raw)
+    registry_identity = {
+        "events_path": "events.jsonl",
+        "events_sha256": chain["events_sha256"],
+        "byte_length": len(events_raw),
+        "event_count": chain["event_count"],
+        "head_event_hash": chain["head_event_hash"],
+    }
+    registrations = [{"experiment_id": experiment_id, "spec_sha256": experiment_id}]
+    primary_stream = io.BytesIO()
+    with zipfile.ZipFile(primary_stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("experiment-registry/events.jsonl", events_raw)
+        archive.writestr(
+            f"experiment-registry/registrations/{experiment_id}.json", registration_raw
+        )
+        archive.writestr("snapshot-marker.txt", archive_marker.encode())
+    primary_raw = primary_stream.getvalue()
+    artifact_identity = {
+        "artifact_id": artifact_id,
+        "artifact_name": "source-registry",
+        "zip_sha256": hashlib.sha256(primary_raw).hexdigest(),
+        "byte_length": len(primary_raw),
+    }
+    report = {
+        "schema": "lottery.experiment-execution-reconciliation/v1",
+        "mode": "read_only",
+        "repository": source["repository"],
+        "repository_id": str(source["repository_id"]),
+        "workflow_id": source["workflow_id"],
+        "workflow_path": source["workflow_path"],
+        "finding_count": 0,
+        "registry_event_count": chain["event_count"],
+        "registered_execution_attempt_count": 1,
+        "findings": [],
+    }
+    report_raw = json.dumps(report, sort_keys=True, separators=(",", ":")).encode()
+    reconciliation_stream = io.BytesIO()
+    with zipfile.ZipFile(reconciliation_stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("g3-execution-reconciliation.json", report_raw)
+    reconciliation_raw = reconciliation_stream.getvalue()
+    reconciliation_identity = {
+        "artifact_id": artifact_id + 1,
+        "artifact_name": "source-reconciliation",
+        "zip_sha256": hashlib.sha256(reconciliation_raw).hexdigest(),
+        "byte_length": len(reconciliation_raw),
+        "report_path": "g3-execution-reconciliation.json",
+        "report_sha256": hashlib.sha256(report_raw).hexdigest(),
+        "report_byte_length": len(report_raw),
+        "finding_count": 0,
+        "registry_event_count": chain["event_count"],
+        "registered_execution_attempt_count": 1,
+        "mode": "read_only",
+    }
+    run_meta = {
+        "id": source["run_id"], "run_attempt": source["run_attempt"],
+        "run_number": source["run_number"], "workflow_id": source["workflow_id"],
+        "path": source["workflow_path"], "event": source["event"],
+        "head_branch": source["ref"].removeprefix("refs/heads/"),
+        "head_sha": source["sha"], "status": "completed", "conclusion": "success",
+        "repository_id": source["repository_id"], "html_url": source["run_url"],
+    }
+    def artifact_meta(item):
+        return {
+            "id": item["artifact_id"], "name": item["artifact_name"],
+            "size_in_bytes": item["byte_length"], "digest": "sha256:" + item["zip_sha256"],
+            "expired": False, "workflow_run_id": source["run_id"],
+            "workflow_repository_id": source["repository_id"],
+            "workflow_head_branch": run_meta["head_branch"],
+            "workflow_head_sha": source["sha"],
+        }
+    primary_meta = artifact_meta(artifact_identity)
+    reconciliation_meta = artifact_meta(reconciliation_identity)
+    evaluator_job = {"id": 10, "name": "full-rolling-origin", "status": "completed", "conclusion": "success"}
+    reconciliation_job = {"id": 11, "name": "reconcile", "status": "completed", "conclusion": "success"}
+    metadata_body = {
+        "run": run_meta, "primary_artifact": primary_meta,
+        "reconciliation_artifact": reconciliation_meta,
+        "evaluator_job": evaluator_job, "reconciliation_job": reconciliation_job,
+    }
+    github_verification = {
+        "schema": "lottery.github-actions-source-verification/v1",
+        "verifier_id": "lottery.github-actions-api-metadata/v1",
+        **metadata_body,
+        "metadata_sha256": hashlib.sha256(canonicalize(metadata_body)).hexdigest(),
+    }
+    identity = {
+        "source_identity": source,
+        "artifact_identity": artifact_identity,
+        "reconciliation_identity": reconciliation_identity,
+        "github_verification": github_verification,
+        "registry_identity": registry_identity,
+        "registration_inventory": registrations,
+    }
+    envelope = {
+        "schema": "lottery.experiment-source-history-import/v1",
+        **identity,
+        "attempt_inventory": derive_attempt_inventory(events_raw),
+        "source_registry_import_id": hashlib.sha256(canonicalize({key: value for key, value in identity.items() if key != "github_verification"})).hexdigest(),
+    }
+    return envelope, primary_raw, reconciliation_raw
 
 class ExperimentRegistryTests(unittest.TestCase):
     def setUp(self):
@@ -951,6 +1113,132 @@ class ExperimentRegistryTests(unittest.TestCase):
         self.assertEqual(
             len(self.registry.snapshot()["experiments"][registered["experiment_id"]]["attempts"]),
             2,
+        )
+
+
+    def test_source_history_import_is_append_only_idempotent_and_consumes_budget(self):
+        spec = budgeted_experiment_spec()
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        envelope, source_zip, reconciliation_zip = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+        )
+        from unittest.mock import patch
+        from lottery import experiment_registry as registry_module
+        with patch.object(
+            registry_module, "verify_source_archive",
+            wraps=registry_module.verify_source_archive,
+        ) as replay_verifier:
+            with patch.object(
+                registry_module, "verify_zip_bytes",
+                wraps=registry_module.verify_zip_bytes,
+            ) as registry_zip_verifier:
+                receipt = self.registry.import_source_history(
+                    envelope=envelope, source_archive=source_zip,
+                    reconciliation_archive=reconciliation_zip, actor="test-suite",
+                )
+        self.assertGreaterEqual(len(replay_verifier.call_args_list), 3)
+        self.assertTrue(all(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in replay_verifier.call_args_list
+        ), "import entry, append preflight, and registry replay must all use the dedicated bounded source-history ZIP ceiling")
+        self.assertGreaterEqual(len(registry_zip_verifier.call_args_list), 2)
+        self.assertTrue(all(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in registry_zip_verifier.call_args_list
+        ), "source snapshot and append-only prior-snapshot replay must use the dedicated bounded ZIP ceiling")
+        self.assertEqual(receipt["newly_imported_attempt_count"], 1)
+        self.assertEqual(receipt["deduplicated_attempt_count"], 0)
+        snapshot = self.registry.snapshot()
+        attempt = snapshot["experiments"][registered["experiment_id"]]["attempts"]["source-attempt-001"]
+        self.assertEqual(attempt["status"], "runner_error")
+        self.assertTrue(attempt["imported_history"])
+        self.assertEqual(snapshot["event_count"], 2)
+
+        resumed = self.registry.import_source_history(
+            envelope=envelope, source_archive=source_zip,
+            reconciliation_archive=reconciliation_zip, actor="test-suite",
+        )
+        self.assertEqual(resumed["source_registry_import_id"], receipt["source_registry_import_id"])
+        self.assertEqual(self.registry.snapshot()["event_count"], 2)
+        with self.assertRaisesRegex(ExperimentRegistryError, "execution budget exhausted"):
+            self.registry.start_trial(
+                experiment_id=registered["experiment_id"],
+                attempt_id="budget-after-import",
+                config=spec["trial_plan"][1], actor="test-suite",
+            )
+
+    def test_source_history_semantically_deduplicates_same_attempt_in_later_snapshot(self):
+        spec = experiment_spec(experiment_class="exploratory", outcomes_observed=True)
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        first, first_zip, first_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            snapshot_run_id=context["run_id"], artifact_id=200, archive_marker="snapshot-one",
+        )
+        second, second_zip, second_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            snapshot_run_id=context["run_id"] + 1, artifact_id=201, archive_marker="snapshot-two",
+        )
+        first_receipt = self.registry.import_source_history(
+            envelope=first, source_archive=first_zip,
+            reconciliation_archive=first_recon, actor="test-suite",
+        )
+        from unittest.mock import patch
+        from lottery import experiment_registry as registry_module
+        with patch.object(
+            registry_module, "verify_zip_bytes",
+            wraps=registry_module.verify_zip_bytes,
+        ) as prior_snapshot_verifier:
+            second_receipt = self.registry.import_source_history(
+                envelope=second, source_archive=second_zip,
+                reconciliation_archive=second_recon, actor="test-suite",
+            )
+        self.assertGreaterEqual(len(prior_snapshot_verifier.call_args_list), 2)
+        self.assertTrue(all(
+            call.kwargs.get("max_uncompressed_bytes")
+            == registry_module.SOURCE_HISTORY_MAX_UNCOMPRESSED_BYTES
+            for call in prior_snapshot_verifier.call_args_list
+        ), "both current and prior same-lineage snapshots must use the dedicated bounded ZIP ceiling")
+        self.assertEqual(first_receipt["newly_imported_attempt_count"], 1)
+        self.assertEqual(second_receipt["newly_imported_attempt_count"], 0)
+        self.assertEqual(second_receipt["deduplicated_attempt_count"], 1)
+        snapshot = self.registry.snapshot()
+        self.assertEqual(
+            len(snapshot["experiments"][registered["experiment_id"]]["attempts"]), 1
+        )
+        self.assertEqual(len(snapshot["imported_histories"]), 2)
+
+    def test_source_history_conflicting_duplicate_fails_before_ledger_append(self):
+        spec = experiment_spec(experiment_class="exploratory", outcomes_observed=True)
+        registered = self.registry.register_experiment(spec, actor="test-suite")
+        context = execution_context()
+        first, first_zip, first_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            failure_code="runner_crash", snapshot_run_id=context["run_id"],
+            artifact_id=300, archive_marker="original",
+        )
+        self.registry.import_source_history(
+            envelope=first, source_archive=first_zip,
+            reconciliation_archive=first_recon, actor="test-suite",
+        )
+        conflict, conflict_zip, conflict_recon = source_history_fixture(
+            self.registry, registered["experiment_id"], spec, context,
+            failure_code="different_failure", snapshot_run_id=context["run_id"] + 1,
+            artifact_id=301, archive_marker="conflict",
+            snapshot_branch="feat/other-source-snapshot",
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "conflicts with existing immutable history"):
+            self.registry.import_source_history(
+                envelope=conflict, source_archive=conflict_zip,
+                reconciliation_archive=conflict_recon, actor="test-suite",
+            )
+        self.assertEqual(self.registry.snapshot()["event_count"], 2)
+        self.assertEqual(
+            self.registry.snapshot()["experiments"][registered["experiment_id"]]["attempts"]["source-attempt-001"]["failure_code"],
+            "runner_crash",
         )
 
 

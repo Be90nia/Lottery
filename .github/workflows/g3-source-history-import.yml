@@ -1,0 +1,88 @@
+name: G3 source history import
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Append the verified source-history event (false performs a read-only dry run)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g3-source-history-import-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  import-source-history:
+    if: github.ref == 'refs/heads/feat/lot064-g3-source-history-import'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Enforce dedicated import branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/feat/lot064-g3-source-history-import"
+
+      - name: Checkout audited import implementation
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Be90nia/Lottery
+          ref: e780774dd0163e813bc0d2d0468c3cbd8538cf87
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Restore the pinned G3-02 destination artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-subset-rolling-origin-attempt-1
+          path: .
+          repository: Be90nia/Lottery
+          run-id: 45977484082
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify source evidence and optionally append one import event
+        id: import-source-history
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.apply }}" == "true" ]]; then
+            python scripts/import_g3_source_history.py --registry-root experiment-registry --apply
+          else
+            python scripts/import_g3_source_history.py --registry-root experiment-registry
+          fi
+
+      - name: Read-only post-import reconciliation
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: |
+          python scripts/reconcile_experiment_executions.py \
+            --registry-root experiment-registry \
+            --output g3-execution-reconciliation.json
+
+      - name: Upload immutable merged registry evidence
+        if: always() && inputs.apply && steps.import-source-history.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: g3-source-history-imported-attempt-${{ github.run_attempt }}
+          path: |
+            experiment-registry/
+            experiment-storage/
+            g3-execution-reconciliation.json
+          if-no-files-found: error
+          retention-days: 90
