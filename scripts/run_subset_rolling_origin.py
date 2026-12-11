@@ -282,6 +282,8 @@ def _start_confirmatory_registered_execution(
     registry_root: Path,
     experiment_id: str,
     trial_id: str,
+    rows: list[dict],
+    snapshot_digest: str,
 ) -> tuple[ExperimentRegistry, dict]:
     """Admit one exact, already-registered LOT-064 v2 confirmatory trial before scoring."""
     if re.fullmatch(r"[0-9a-f]{64}", experiment_id or "") is None:
@@ -317,6 +319,21 @@ def _start_confirmatory_registered_execution(
     ):
         raise ValueError("registry entry is not an approved prospective LOT-055 v2 root registration")
     project_lot055_preregistration(spec)
+    if spec["training_snapshot_sha256"] != snapshot_digest:
+        raise ValueError("confirmatory registration training snapshot differs from the loaded frozen snapshot")
+    target_rows = rows[MIN_TRAIN:]
+    observed_target_ids = [row["draw_id"] for row in target_rows]
+    if (observed_target_ids != spec["target_draw_ids"]
+            or rows[MIN_TRAIN - 1]["draw_id"] != spec["training_cutoff_draw_id"]):
+        raise ValueError("confirmatory registration target IDs or training cutoff differ from the loaded snapshot")
+    observed_target_manifest_sha256 = hashlib.sha256(canonicalize({
+        "targets": [
+            {"target_draw_id": row["draw_id"], "target_draw_date": row["draw_date"]}
+            for row in target_rows
+        ]
+    })).hexdigest()
+    if observed_target_manifest_sha256 != spec["target_manifest_sha256"]:
+        raise ValueError("confirmatory registration target manifest differs from the loaded snapshot")
     trial_config = next(
         (
             item for item in spec["trial_plan"]
@@ -1206,6 +1223,7 @@ def _run_impl(
                 raise ValueError("confirmatory execution requires only an experiment ID and exact trial ID")
             registry, experiment_binding = _start_confirmatory_registered_execution(
                 registry_root, confirmatory_experiment_id, confirmatory_trial_id,
+                rows, digest,
             )
         else:
             if registration_path is None:
