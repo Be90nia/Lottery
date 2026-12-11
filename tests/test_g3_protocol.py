@@ -13,6 +13,10 @@ from lottery.g3_protocol import (
     verify_lot055_preregistration_projection,
 )
 from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentRegistry
+from scripts.build_g3_preregistration import (
+    G3PreregistrationBuildError,
+    build_g3_preregistration,
+)
 from lottery.subset_model.artifact import canonicalize
 
 
@@ -174,6 +178,52 @@ class G3ProtocolProjectionTests(unittest.TestCase):
             approval_path.write_bytes(b"tampered")
             with self.assertRaisesRegex(G3ProtocolError, "registry replay failed"):
                 project_registered_lot055_preregistration(str(registry.root), experiment_id)
+
+
+    def test_preregistration_builder_is_immutable_and_replay_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec = protocol_spec()
+            experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+            approval = {
+                "experiment_id": experiment_id,
+                "spec_sha256": experiment_id,
+                "approver_id": "protected-test-reviewer",
+                "issued_at_utc": "2026-12-11T00:00:00+00:00",
+                "signature": "test-only-signature",
+            }
+            registry.register_experiment(
+                spec,
+                actor="test-suite",
+                approval=approval,
+                approval_verifier=lambda value, expected: (
+                    value.get("experiment_id") == expected["experiment_id"]
+                    and value.get("spec_sha256") == expected["spec_sha256"]
+                    and expected.get("policy") == "LOT-064-confirmatory-v1"
+                ),
+            )
+            output = Path(directory) / "evidence" / "preregistration.json"
+            first = build_g3_preregistration(
+                registry_root=registry.root,
+                experiment_id=experiment_id,
+                output_path=output,
+            )
+            self.assertEqual(first, project_lot055_preregistration(spec))
+            expected_bytes = canonicalize(first) + b"\\n"
+            self.assertEqual(output.read_bytes(), expected_bytes)
+            second = build_g3_preregistration(
+                registry_root=registry.root,
+                experiment_id=experiment_id,
+                output_path=output,
+            )
+            self.assertEqual(second, first)
+            output.write_bytes(b"tampered")
+            with self.assertRaises(G3PreregistrationBuildError):
+                build_g3_preregistration(
+                    registry_root=registry.root,
+                    experiment_id=experiment_id,
+                    output_path=output,
+                )
 
     def test_projection_rejects_unregistered_experiment_id(self):
         with tempfile.TemporaryDirectory() as directory:
