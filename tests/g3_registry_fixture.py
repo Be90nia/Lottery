@@ -134,7 +134,7 @@ def bind_g3_fixture(
         if not isinstance(artifact_id, str) or artifact_id in artifact_ids:
             raise AssertionError(f"fixture artifact ID missing or duplicated at line {line_number}")
         artifact_ids.append(artifact_id)
-    provenance_raw = b"".join(
+    provenance_raw = b"\n".join(
         canonicalize({
             "schema": "lottery.model-artifact-provenance/v1",
             "artifact_id": artifact_id,
@@ -145,7 +145,7 @@ def bind_g3_fixture(
             "evaluation_run_id": run_manifest["run_id"],
         })
         for artifact_id in artifact_ids
-    )
+    ) + b"\n"
     provenance_path.write_bytes(provenance_raw)
     run_manifest["model_artifact_provenance_count"] = len(artifact_ids)
 
