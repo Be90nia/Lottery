@@ -7,6 +7,8 @@ from pathlib import Path
 from lottery.experiment_registry import (
     EVENT_SCHEMA,
     EXPERIMENT_SCHEMA,
+    EXPERIMENT_SCHEMA_V2,
+    LOT055_PROTOCOL_SCHEMA,
     ExperimentApprovalError,
     ExperimentRegistry,
     ExperimentRegistryError,
@@ -77,6 +79,53 @@ def experiment_spec(*, experiment_class="confirmatory", parent=None, outcomes_ob
     }
 
 
+def lot055_protocol_spec():
+    spec = experiment_spec()
+    spec["schema"] = EXPERIMENT_SCHEMA_V2
+    spec["training_cutoff_draw_id"] = "09999"
+    spec["target_draw_ids"] = [f"{value:05d}" for value in range(10000, 12649)]
+    spec["multiplicity_family"] = [
+        "candidate_vs_uniform:front", "candidate_vs_uniform:back"
+    ]
+    seed = 20261211
+    seeds_by_zone = {"front": seed, "back": seed + 1}
+    seeds_by_comparison = {
+        "front": {"uniform": seed, "expanding": seed + 1, "ewma": seed + 2},
+        "back": {"uniform": seed + 1, "expanding": seed + 2, "ewma": seed + 3},
+    }
+    seed_contract = {
+        "bootstrap_seed": seed,
+        "bootstrap_seeds_by_zone": seeds_by_zone,
+        "bootstrap_seeds_by_zone_and_comparison": seeds_by_comparison,
+    }
+    spec["seed_commitment_sha256"] = hashlib.sha256(
+        canonicalize(seed_contract)
+    ).hexdigest()
+    spec["lot055_protocol"] = {
+        "schema": LOT055_PROTOCOL_SCHEMA,
+        "protocol_id": "LOT-055-v1",
+        "experiment_class": "confirmatory",
+        "outcomes_observed_at_registration": False,
+        "snapshot_sha256": spec["training_snapshot_sha256"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "model_ids": {
+            "candidate": "exponential_family", "uniform": "uniform",
+            "expanding": "expanding", "ewma": "ewma",
+        },
+        "bootstrap_replicates": 1000,
+        "block_length": 50,
+        "bootstrap_seed": seed,
+        "bootstrap_seeds_by_zone": seeds_by_zone,
+        "bootstrap_seeds_by_zone_and_comparison": seeds_by_comparison,
+        "multiplicity_family": list(spec["multiplicity_family"]),
+        "alpha": 0.05,
+        "calibration_method": "marginal-inclusion-ece-10-bin-v1",
+        "calibration_tolerance": 0.05,
+        "holdout_accessed": False,
+    }
+    return spec
+
+
 class ExperimentRegistryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -105,6 +154,38 @@ class ExperimentRegistryTests(unittest.TestCase):
             approval_verifier=self.verifier,
         )
         return result
+
+    def test_lot055_protocol_v2_registration_accepts_exact_frozen_contract(self):
+        spec = lot055_protocol_spec()
+        registered = self.register_confirmatory(spec)
+        self.assertEqual(
+            registered["experiment_id"],
+            hashlib.sha256(canonicalize(spec)).hexdigest(),
+        )
+        self.assertIn(registered["experiment_id"], self.registry.snapshot()["experiments"])
+
+    def test_lot055_protocol_v2_rejects_unbound_or_mutated_contract_fields(self):
+        mutations = (
+            ("protocol_id", "LOT-055-v2"),
+            ("experiment_class", "exploratory"),
+            ("outcomes_observed_at_registration", True),
+            ("snapshot_sha256", digest("other-snapshot")),
+            ("target_manifest_sha256", digest("other-targets")),
+            ("model_ids", {"candidate": "other", "uniform": "uniform", "expanding": "expanding", "ewma": "ewma"}),
+            ("bootstrap_seed", 7),
+            ("bootstrap_seeds_by_zone", {"front": 7, "back": 8}),
+            ("bootstrap_seeds_by_zone_and_comparison", {}),
+            ("alpha", 0.1),
+            ("calibration_method", "post-hoc-method"),
+            ("calibration_tolerance", 0.1),
+            ("holdout_accessed", True),
+        )
+        for field, value in mutations:
+            with self.subTest(field=field):
+                spec = lot055_protocol_spec()
+                spec["lot055_protocol"][field] = value
+                with self.assertRaises(ExperimentRegistryError):
+                    self.registry.register_experiment(spec, actor="test-suite")
 
     def test_confirmatory_registration_requires_protected_approval(self):
         with self.assertRaises(ExperimentApprovalError):
