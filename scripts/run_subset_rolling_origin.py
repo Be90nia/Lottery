@@ -12,6 +12,7 @@ import math
 import os
 import platform
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,8 @@ from pathlib import Path
 
 from lottery.backtest import _probabilities
 from lottery.execution_context import execution_context_from_env
-from lottery.experiment_registry import EXPERIMENT_SCHEMA, ExperimentRegistry
+from lottery.experiment_registry import EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2, ExperimentRegistry
+from lottery.g3_protocol import project_lot055_preregistration
 from lottery.storage import FileSystemObjectStore
 from lottery.subset_model.artifact import canonicalize, create_artifact, verify_artifact
 from lottery.subset_model.rolling_origin_ledger import write_immutable_outputs
@@ -269,6 +271,90 @@ def _start_registered_execution(
         "legacy_child_registration_comment_sha256": trial_config["legacy_child_registration_comment_sha256"],
         "parent_lineage_disposition": trial_config["parent_lineage_disposition"],
         "trial_id": hashlib.sha256(canonicalize(trial_config)).hexdigest(),
+        "trial_config": trial_config,
+        "attempt_id": attempt_id,
+        "execution_context": execution,
+    }
+    return registry, binding
+
+
+def _start_confirmatory_registered_execution(
+    registry_root: Path,
+    experiment_id: str,
+    trial_id: str,
+) -> tuple[ExperimentRegistry, dict]:
+    """Admit one exact, already-registered LOT-064 v2 confirmatory trial before scoring."""
+    if re.fullmatch(r"[0-9a-f]{64}", experiment_id or "") is None:
+        raise ValueError("confirmatory experiment ID must be a lowercase SHA-256")
+    if re.fullmatch(r"[0-9a-f]{64}", trial_id or "") is None:
+        raise ValueError("confirmatory trial ID must be a lowercase SHA-256")
+    checked_out_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    execution = execution_context_from_env(
+        os.environ,
+        checked_out_sha=checked_out_sha,
+        expected_repository=EXPECTED_REPOSITORY,
+        expected_repository_id=EXPECTED_REPOSITORY_ID,
+        expected_workflow_id=EXPECTED_WORKFLOW_ID,
+        expected_workflow_path=EXPECTED_WORKFLOW_PATH,
+    )
+    registry = ExperimentRegistry(registry_root)
+    snapshot = registry.verification_snapshot()
+    experiment = snapshot["experiments"].get(experiment_id)
+    if experiment is None:
+        raise ValueError("confirmatory experiment ID is not registered")
+    registration = experiment["registration"]
+    spec = registration["spec"]
+    if (
+        spec.get("schema") != EXPERIMENT_SCHEMA_V2
+        or spec.get("experiment_class") != "confirmatory"
+        or spec.get("outcomes_observed") is not False
+        or spec.get("holdout_accessed") is not False
+        or spec.get("parent_experiment_id") is not None
+        or registration.get("spec_sha256") != experiment_id
+        or registration.get("approval_sha256") is None
+    ):
+        raise ValueError("registry entry is not an approved prospective LOT-055 v2 root registration")
+    project_lot055_preregistration(spec)
+    trial_config = next(
+        (
+            item for item in spec["trial_plan"]
+            if hashlib.sha256(canonicalize(item)).hexdigest() == trial_id
+        ),
+        None,
+    )
+    if trial_config is None:
+        raise ValueError("confirmatory trial ID is not present in the immutable registered trial plan")
+    attempt_id = "exec-" + execution["execution_id"]
+    registry.start_trial(
+        experiment_id=experiment_id,
+        attempt_id=attempt_id,
+        config=trial_config,
+        actor=execution["actor"],
+        execution_context=execution,
+        expected_repository=EXPECTED_REPOSITORY,
+        expected_repository_id=EXPECTED_REPOSITORY_ID,
+        expected_workflow_id=EXPECTED_WORKFLOW_ID,
+        expected_workflow_path=EXPECTED_WORKFLOW_PATH,
+    )
+    binding = {
+        "schema": "lottery.experiment-run-binding/v2",
+        "experiment_id": experiment_id,
+        "spec_sha256": registration["spec_sha256"],
+        "experiment_class": "confirmatory",
+        "approval_sha256": registration["approval_sha256"],
+        "approval_required": True,
+        "approval_disposition": trial_config["approval_disposition"],
+        "approval_disposition_reason": trial_config["approval_disposition_reason"],
+        "legacy_parent_issue_url": None,
+        "legacy_child_registration_comment_url": None,
+        "legacy_child_registration_comment_sha256": None,
+        "parent_lineage_disposition": trial_config["parent_lineage_disposition"],
+        "lot055_protocol_sha256": hashlib.sha256(
+            canonicalize(spec["lot055_protocol"])
+        ).hexdigest(),
+        "trial_id": trial_id,
         "trial_config": trial_config,
         "attempt_id": attempt_id,
         "execution_context": execution,
@@ -1104,17 +1190,26 @@ def _run_impl(
     snapshot_path: Path, output_path: Path, checkpoint_dir: Path | None = None,
     *, registry_root: Path | None = None, registration_path: Path | None = None,
     require_execution_binding: bool = False,
+    confirmatory_experiment_id: str | None = None,
+    confirmatory_trial_id: str | None = None,
 ) -> dict:
     rows, digest = _load_and_validate(snapshot_path)
     registry = None
     experiment_binding = None
     if require_execution_binding:
-        if registration_path is None:
-            raise ValueError("execution-bound run requires the G3 registration source")
         registry_root = registry_root or output_path.parent / "experiment-registry"
-        registry, experiment_binding = _start_registered_execution(
-            rows, digest, registration_path, registry_root,
-        )
+        if confirmatory_experiment_id is not None or confirmatory_trial_id is not None:
+            if registration_path is not None or not confirmatory_experiment_id or not confirmatory_trial_id:
+                raise ValueError("confirmatory execution requires only an experiment ID and exact trial ID")
+            registry, experiment_binding = _start_confirmatory_registered_execution(
+                registry_root, confirmatory_experiment_id, confirmatory_trial_id,
+            )
+        else:
+            if registration_path is None:
+                raise ValueError("retrospective execution-bound run requires the G3 registration source")
+            registry, experiment_binding = _start_registered_execution(
+                rows, digest, registration_path, registry_root,
+            )
     checkpoint_dir = checkpoint_dir or output_path.parent / "subset-model-checkpoints"
     front = _evaluate_zone(rows, "front", FRONT_POPULATION, FRONT_SELECTION, True,
                            BOOTSTRAP_SEED, checkpoint_dir / "front.jsonl", digest)
@@ -1296,6 +1391,8 @@ def run(
     snapshot_path: Path, output_path: Path, checkpoint_dir: Path | None = None,
     *, registry_root: Path | None = None, registration_path: Path | None = None,
     require_execution_binding: bool = False,
+    confirmatory_experiment_id: str | None = None,
+    confirmatory_trial_id: str | None = None,
 ) -> dict:
     """Run evaluation and append a runner_error terminal if a bound attempt aborts."""
     try:
@@ -1304,6 +1401,8 @@ def run(
             registry_root=registry_root,
             registration_path=registration_path,
             require_execution_binding=require_execution_binding,
+            confirmatory_experiment_id=confirmatory_experiment_id,
+            confirmatory_trial_id=confirmatory_trial_id,
         )
     except Exception as exc:
         if require_execution_binding:
@@ -1352,6 +1451,8 @@ def main() -> int:
     parser.add_argument("--checkpoint-dir", type=Path)
     parser.add_argument("--registry-root", type=Path)
     parser.add_argument("--registration", type=Path)
+    parser.add_argument("--confirmatory-experiment-id")
+    parser.add_argument("--confirmatory-trial-id")
     parser.add_argument("--require-execution-binding", action="store_true")
     args = parser.parse_args()
     run(
@@ -1359,6 +1460,8 @@ def main() -> int:
         registry_root=args.registry_root,
         registration_path=args.registration,
         require_execution_binding=args.require_execution_binding,
+        confirmatory_experiment_id=args.confirmatory_experiment_id,
+        confirmatory_trial_id=args.confirmatory_trial_id,
     )
     return 0
 
