@@ -712,7 +712,8 @@ def _verify_g3_evidence_bundle(
         )
     else:
         require(
-            run_manifest.get("experiment_binding", {}).get("experiment_id")
+            run_manifest.get("experiment_id") == prereg["experiment_id"]
+            and run_manifest.get("experiment_binding", {}).get("experiment_id")
                 == prereg["experiment_id"],
             "LOT-055 v2 preregistration does not bind the run manifest's LOT-064 experiment ID",
         )
