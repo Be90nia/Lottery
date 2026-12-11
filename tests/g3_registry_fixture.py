@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,16 @@ def bind_g3_fixture(
     provenance_path.write_bytes(provenance_raw)
 
     config = {"fixture": "g3-readiness-contract"}
+    snapshot_paths = list(root.glob("*canonical-snapshot.jsonl"))
+    if len(snapshot_paths) != 1:
+        raise AssertionError("fixture requires exactly one frozen canonical snapshot")
+    snapshot_rows = [
+        json.loads(line) for line in snapshot_paths[0].read_bytes().splitlines()
+    ]
+    if len(snapshot_rows) != 2949:
+        raise AssertionError("fixture canonical snapshot row count changed")
+    target_draw_ids = [row["draw_id"] for row in snapshot_rows[300:]]
+    training_cutoff_draw_id = snapshot_rows[299]["draw_id"]
     spec = {
         "schema": "lottery.experiment-preregistration/v1",
         "experiment_name": "g3-readiness-fixture",
@@ -68,8 +79,8 @@ def bind_g3_fixture(
         "population_key": "pooled_equipment_blind",
         "zone": "joint",
         "training_snapshot_sha256": preregistration["snapshot_sha256"],
-        "training_cutoff_draw_id": "26130",
-        "target_draw_ids": preregistration.get("_fixture_target_ids", ["26131", "26132"]),
+        "training_cutoff_draw_id": training_cutoff_draw_id,
+        "target_draw_ids": target_draw_ids,
         "target_manifest_sha256": preregistration["target_manifest_sha256"],
         "source_evidence_sha256": _sha(b"g3-fixture-source-evidence"),
         "feature_schema_sha256": _sha(b"g3-fixture-feature-schema"),
@@ -84,11 +95,6 @@ def bind_g3_fixture(
         "population_claim": "pooled",
         "population_evidence_sha256": None,
     }
-    # The fixture's target IDs are passed separately by the caller when the
-    # full frozen target list is available. Keep the registration content-addressed.
-    if "_fixture_target_ids" not in preregistration:
-        spec["target_draw_ids"] = ["26131", "26132"]
-
     registry_root = root / "experiment-registry"
     registry = ExperimentRegistry(registry_root)
     experiment_id = _sha(canonicalize(spec))
