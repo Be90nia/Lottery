@@ -429,7 +429,7 @@ def _finish_registered_execution(
         "artifact_commit_event_sha256": artifact_commit_event["event_hash"],
         "terminal_event_id": terminal_event_id,
         "terminal_event_sha256": attempt["finished_event_hash"],
-        "event_chain_head_sha256": terminal_event["event_hash"],
+        "event_chain_head_sha256": attempt["finished_event_hash"],
         "terminal_status": "succeeded",
         "execution_status": "completed",
         "scientific_result_status": manifest.get("status"),
