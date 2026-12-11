@@ -16,7 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.experiment_registry import (
+    EXPERIMENT_SCHEMA_V2, ExperimentRegistry, ExperimentRegistryError,
+    lot055_preregistration_projection,
+)
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.exponential import ExponentialFamily
@@ -237,8 +240,23 @@ def _verify_registry_binding(
     registration = experiment["registration"]
     spec = registration["spec"]
     if (registration.get("spec_sha256") != binding["spec_sha256"]
-            or registration.get("approval_sha256") != binding["approval_sha256"]
-            or spec.get("experiment_class") != "exploratory"
+            or registration.get("approval_sha256") != binding["approval_sha256"]):
+        raise G3EvidenceBuildError("LOT-064 registration digest/approval does not match the execution binding")
+    if spec.get("schema") == EXPERIMENT_SCHEMA_V2:
+        try:
+            projected = lot055_preregistration_projection(spec, experiment_id)
+            supplied_projection = _strict_json(registration_raw, "LOT-055 v2 preregistration projection")
+        except (ExperimentRegistryError, ValueError, TypeError) as exc:
+            raise G3EvidenceBuildError("LOT-064 v2 confirmatory protocol projection is invalid") from exc
+        if (projected != supplied_projection
+                or spec.get("experiment_class") != "confirmatory"
+                or spec.get("outcomes_observed") is not False
+                or spec.get("holdout_accessed") is not False
+                or registration.get("approval_sha256") is None
+                or run_manifest.get("experiment_class") != "confirmatory"
+                or run_manifest.get("confirmatory_eligible") is not True):
+            raise G3EvidenceBuildError("LOT-064 v2 registration is not the approved pre-outcome LOT-055 protocol")
+    elif (spec.get("experiment_class") != "exploratory"
             or spec.get("outcomes_observed") is not True
             or spec.get("holdout_accessed") is not False
             or spec.get("source_evidence_sha256") != _sha256(registration_raw)):
