@@ -726,6 +726,7 @@ class ExperimentRegistryTests(unittest.TestCase):
             ("model_ids", lambda s: s["lot055_protocol"]["model_ids"].update(candidate="other")),
             ("bootstrap_replicates", lambda s: s["lot055_protocol"].update(bootstrap_replicates=999)),
             ("block_length", lambda s: s["lot055_protocol"].update(block_length=49)),
+            ("bootstrap_seed", lambda s: s["lot055_protocol"].update(bootstrap_seed=7)),
             ("zone_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone"].update(front=1)),
             ("comparison_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"]["front"].update(ewma=1)),
             ("multiplicity", lambda s: s["lot055_protocol"]["multiplicity_family"].append("unregistered")),
