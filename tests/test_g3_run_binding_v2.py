@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from lottery.execution_context import execution_context_from_env
-from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, _execution_binding_expectations
+from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentRegistry, _execution_binding_expectations
+from scripts import run_subset_rolling_origin as runner
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.rolling_origin_ledger import (
     MODEL_ORDER,
@@ -76,6 +82,121 @@ def confirmatory_binding():
         "trial_config": config,
         "attempt_id": "confirmatory-attempt-001",
         "execution_context": actions_context(),
+    }
+
+
+def confirmatory_spec():
+    snapshot = digest("prospective-snapshot")
+    target_manifest = digest("prospective-target-manifest")
+    family = ["candidate_vs_uniform:front", "candidate_vs_uniform:back"]
+    trial_config = {
+        "regularization_lambda": 1.0,
+        "optimizer": "lbfgs",
+        "zones": ["front", "back"],
+        "model_order": list(MODEL_ORDER),
+        "target_manifest_sha256": target_manifest,
+        "approval_disposition": "protected_approval",
+        "approval_disposition_reason": "Protected approval receipt verified before execution.",
+        "legacy_parent_issue_url": None,
+        "legacy_child_registration_comment_url": None,
+        "legacy_child_registration_comment_sha256": None,
+        "parent_lineage_disposition": "new_confirmatory_root",
+    }
+    return {
+        "schema": EXPERIMENT_SCHEMA_V2,
+        "experiment_name": "prospective-lot055-confirmatory",
+        "experiment_class": "confirmatory",
+        "parent_experiment_id": None,
+        "hypothesis": "Candidate exact-set NLL is lower than uniform.",
+        "model_family": "complete_subset_exponential",
+        "population_key": "pooled_equipment_blind",
+        "zone": "joint",
+        "training_snapshot_sha256": snapshot,
+        "training_cutoff_draw_id": "26130",
+        "target_draw_ids": ["26131", "26132"],
+        "target_manifest_sha256": target_manifest,
+        "source_evidence_sha256": digest("prospective-source"),
+        "feature_schema_sha256": digest("prospective-features"),
+        "trial_plan": [trial_config],
+        "primary_metric": "exact_set_nll",
+        "multiplicity_family": family,
+        "bootstrap_replicates": 1000,
+        "block_length": 50,
+        "seed_commitment_sha256": digest("prospective-seed-commitment"),
+        "holdout_accessed": False,
+        "outcomes_observed": False,
+        "population_claim": "pooled",
+        "population_evidence_sha256": None,
+        "lot055_protocol": {
+            "schema": "lottery.g3-protocol-contract/v1",
+            "protocol_id": "LOT-055-v1",
+            "snapshot_sha256": snapshot,
+            "target_manifest_sha256": target_manifest,
+            "model_ids": {
+                "candidate": "exponential_family",
+                "uniform": "uniform",
+                "expanding": "expanding",
+                "ewma": "ewma",
+            },
+            "bootstrap_replicates": 1000,
+            "block_length": 50,
+            "bootstrap_seed": 20261118,
+            "bootstrap_seeds_by_zone": {"front": 20261118, "back": 20261119},
+            "bootstrap_seeds_by_zone_and_comparison": {
+                "front": {"uniform": 20261118, "expanding": 20261119, "ewma": 20261120},
+                "back": {"uniform": 20261119, "expanding": 20261120, "ewma": 20261121},
+            },
+            "multiplicity_family": family,
+            "alpha": 0.05,
+            "calibration_method": "marginal-inclusion-ece-10-bin-v1",
+            "calibration_tolerance": 0.05,
+            "holdout_accessed": False,
+            "outcomes_observed_at_registration": False,
+        },
+    }
+
+
+def register_confirmatory_spec(registry):
+    spec = confirmatory_spec()
+    experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+    approval = {
+        "experiment_id": experiment_id,
+        "spec_sha256": experiment_id,
+        "approver_id": "protected-test-reviewer",
+        "issued_at_utc": "2026-12-11T00:00:00+00:00",
+        "signature": "test-only-signature",
+    }
+    registration = registry.register_experiment(
+        spec,
+        actor="test-suite",
+        approval=approval,
+        approval_verifier=lambda value, expected: (
+            value.get("experiment_id") == expected["experiment_id"]
+            and value.get("spec_sha256") == expected["spec_sha256"]
+            and expected.get("policy") == "LOT-064-confirmatory-v1"
+        ),
+    )
+    trial_id = hashlib.sha256(canonicalize(spec["trial_plan"][0])).hexdigest()
+    return spec, registration, trial_id
+
+
+def actions_environment():
+    repository = "Be90nia/Lottery"
+    workflow_path = ".github/workflows/subset-research.yml"
+    ref = "refs/heads/feat/lot-064-g3-runtime-binding-isolated"
+    commit = "a" * 40
+    return {
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": "1461523125",
+        "LOTTERY_WORKFLOW_ID": "423307604",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{workflow_path}@{ref}",
+        "GITHUB_RUN_ID": "48770000001",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_JOB": "full-rolling-origin",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": ref,
+        "GITHUB_SHA": commit,
+        "GITHUB_ACTOR": "research-operator",
     }
 
 
@@ -183,6 +304,59 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
         normalized = _normalize_experiment_binding(binding)
         self.assertNotIn("schema", normalized)
         self.assertEqual(normalized["execution_id"], context["execution_id"])
+
+
+    def test_runner_admits_only_an_existing_approved_v2_experiment_and_exact_trial(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec, registration, trial_id = register_confirmatory_spec(registry)
+            env = actions_environment()
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                runner.subprocess,
+                "run",
+                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+            ):
+                loaded_registry, binding = runner._start_confirmatory_registered_execution(
+                    registry.root, registration["experiment_id"], trial_id,
+                )
+            self.assertEqual(loaded_registry.root, registry.root)
+            self.assertEqual(binding["schema"], "lottery.experiment-run-binding/v2")
+            self.assertEqual(binding["experiment_class"], "confirmatory")
+            self.assertEqual(binding["approval_sha256"], registration["approval_sha256"])
+            self.assertTrue(binding["approval_required"])
+            self.assertEqual(
+                binding["lot055_protocol_sha256"],
+                hashlib.sha256(canonicalize(spec["lot055_protocol"])).hexdigest(),
+            )
+            self.assertIsNone(binding["legacy_parent_issue_url"])
+            attempt = registry.verification_snapshot()["experiments"][registration["experiment_id"]]["attempts"][binding["attempt_id"]]
+            self.assertEqual(attempt["status"], "running")
+            self.assertEqual(attempt["config_sha256"], trial_id)
+
+    def test_runner_rejects_unregistered_trial_before_starting_an_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            _, registration, _ = register_confirmatory_spec(registry)
+            with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
+                runner.subprocess,
+                "run",
+                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+            ):
+                with self.assertRaisesRegex(ValueError, "not present in the immutable registered trial plan"):
+                    runner._start_confirmatory_registered_execution(
+                        registry.root, registration["experiment_id"], digest("unregistered-trial"),
+                    )
+            self.assertEqual(registry.verification_snapshot()["event_count"], 1)
+
+    def test_confirmatory_ids_cannot_be_ignored_by_unbound_runner_mode(self):
+        with patch.object(runner, "_load_and_validate", side_effect=AssertionError("evaluator input loaded")):
+            with self.assertRaisesRegex(ValueError, "require --require-execution-binding"):
+                runner._run_impl(
+                    Path("unused-snapshot.jsonl"),
+                    Path("unused-output.json"),
+                    confirmatory_experiment_id=digest("experiment"),
+                    confirmatory_trial_id=digest("trial"),
+                )
 
 
 if __name__ == "__main__":
