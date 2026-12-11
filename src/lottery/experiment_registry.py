@@ -176,7 +176,7 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
             or contract["block_length"] != spec["block_length"]
             or contract["block_length"] != CONFIRMATORY_BLOCK_LENGTH
             or type(contract["bootstrap_seed"]) is not int
-            or contract["bootstrap_seed"] < 0):
+            or contract["bootstrap_seed"] != 20261118):
         raise ExperimentRegistryError("LOT-055 bootstrap contract differs from immutable experiment spec")
     expected_zone_seeds = {"front": 20261118, "back": 20261119}
     expected_comparison_seeds = {
