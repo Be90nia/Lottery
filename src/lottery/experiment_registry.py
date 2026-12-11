@@ -196,6 +196,24 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
     if (contract["multiplicity_family"] != expected_family
             or spec["multiplicity_family"] != expected_family):
         raise ExperimentRegistryError("LOT-055 multiplicity family differs from the registered hypothesis family")
+    expected_trial_fields = {
+        "zones": ["front", "back"],
+        "model_order": ["uniform", "expanding", "ewma", "exponential_family"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "approval_disposition": "protected_approval",
+        "legacy_parent_issue_url": None,
+        "legacy_child_registration_comment_url": None,
+        "legacy_child_registration_comment_sha256": None,
+        "parent_lineage_disposition": "new_confirmatory_root",
+    }
+    for trial in spec["trial_plan"]:
+        if (not isinstance(trial, dict)
+                or any(trial.get(field) != value for field, value in expected_trial_fields.items())
+                or not isinstance(trial.get("approval_disposition_reason"), str)
+                or not trial["approval_disposition_reason"].strip()):
+            raise ExperimentRegistryError(
+                "LOT-055 trial plan does not bind the exact confirmatory model family, target, approval and root lineage"
+            )
     if (type(contract["alpha"]) not in (int, float) or contract["alpha"] != 0.05
             or contract["calibration_method"] != "marginal-inclusion-ece-10-bin-v1"
             or type(contract["calibration_tolerance"]) not in (int, float)
