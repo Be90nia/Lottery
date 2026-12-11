@@ -280,8 +280,9 @@ def _verify_registry_binding(
     elif spec.get("schema") == EXPERIMENT_SCHEMA:
         if (spec.get("experiment_class") != "exploratory"
                 or spec.get("outcomes_observed") is not True
-                or spec.get("holdout_accessed") is not False):
-            raise G3EvidenceBuildError("legacy v1 G3 registration must remain explicitly retrospective exploratory")
+                or spec.get("holdout_accessed") is not False
+                or spec.get("source_evidence_sha256") != _sha256(registration_raw)):
+            raise G3EvidenceBuildError("legacy v1 G3 registration must remain explicitly retrospective exploratory and source-bound")
     else:
         raise G3EvidenceBuildError("unsupported immutable experiment specification version")
     if trial_id not in {_sha256(canonicalize(item)) for item in spec.get("trial_plan", [])}:
@@ -302,6 +303,7 @@ def _verify_registry_binding(
             binding["execution_context"],
             expected_repository="Be90nia/Lottery",
             expected_repository_id="1461523125",
+            expected_workflow_id=423307604,
             expected_workflow_path=".github/workflows/subset-research.yml",
         )
     except (ExecutionContextError, KeyError, TypeError, ValueError) as exc:
@@ -352,7 +354,7 @@ def _verify_registry_binding(
             raise G3EvidenceBuildError(f"run manifest output declaration does not match exact bytes: {filename}")
         expected_outputs[filename] = raw
 
-    if (canonicalize(storage_bundle) + b"\n" != storage_raw
+    if (canonicalize(storage_bundle) != storage_raw
             or not isinstance(storage_bundle, dict)
             or set(storage_bundle) != set(expected_outputs)
             or committed.get("output_files") != sorted(expected_outputs)):
