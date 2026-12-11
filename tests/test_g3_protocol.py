@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import tempfile
 import unittest
+from pathlib import Path
 
 from lottery.g3_protocol import (
     G3ProtocolError,
     project_lot055_preregistration,
+    project_registered_lot055_preregistration,
     verify_lot055_preregistration_projection,
 )
-from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2
+from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentRegistry
 from lottery.subset_model.artifact import canonicalize
 
 
@@ -136,6 +139,49 @@ class G3ProtocolProjectionTests(unittest.TestCase):
         retrospective["lot055_protocol"]["outcomes_observed_at_registration"] = True
         with self.assertRaises(G3ProtocolError):
             project_lot055_preregistration(retrospective)
+
+
+    def test_projection_requires_replayed_registry_and_protected_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec = protocol_spec()
+            experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+            approval = {
+                "experiment_id": experiment_id,
+                "spec_sha256": experiment_id,
+                "approver_id": "protected-test-reviewer",
+                "issued_at_utc": "2026-12-11T00:00:00+00:00",
+                "signature": "test-only-signature",
+            }
+            registry.register_experiment(
+                spec,
+                actor="test-suite",
+                approval=approval,
+                approval_verifier=lambda value, expected: (
+                    value.get("experiment_id") == expected["experiment_id"]
+                    and value.get("spec_sha256") == expected["spec_sha256"]
+                    and expected.get("policy") == "LOT-064-confirmatory-v1"
+                ),
+            )
+            projected = project_registered_lot055_preregistration(
+                str(registry.root), experiment_id,
+            )
+            self.assertEqual(projected, project_lot055_preregistration(spec))
+
+            approval_path = registry._approval_path(
+                registry.snapshot()["experiments"][experiment_id]["registration"]["approval_sha256"]
+            )
+            approval_path.write_bytes(b"tampered")
+            with self.assertRaisesRegex(G3ProtocolError, "registry replay failed"):
+                project_registered_lot055_preregistration(str(registry.root), experiment_id)
+
+    def test_projection_rejects_unregistered_experiment_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            with self.assertRaisesRegex(G3ProtocolError, "not registered"):
+                project_registered_lot055_preregistration(
+                    str(registry.root), sha("not-registered"),
+                )
 
     def test_legacy_v1_registration_is_not_silently_projected(self):
         spec = protocol_spec()
