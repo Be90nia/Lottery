@@ -135,8 +135,18 @@ def _validate_lot055_protocol(spec: dict[str, Any]) -> None:
         "front": {"uniform": seed, "expanding": seed + 1, "ewma": seed + 2},
         "back": {"uniform": seed + 1, "expanding": seed + 2, "ewma": seed + 3},
     }
-    if (protocol["bootstrap_seeds_by_zone"] != expected_zone_seeds
-            or protocol["bootstrap_seeds_by_zone_and_comparison"] != expected_comparison_seeds):
+    zone_seeds = protocol["bootstrap_seeds_by_zone"]
+    comparison_seeds = protocol["bootstrap_seeds_by_zone_and_comparison"]
+    if (not isinstance(zone_seeds, dict)
+            or any(type(value) is not int for value in zone_seeds.values())
+            or not isinstance(comparison_seeds, dict)
+            or any(
+                not isinstance(values, dict)
+                or any(type(value) is not int for value in values.values())
+                for values in comparison_seeds.values()
+            )
+            or zone_seeds != expected_zone_seeds
+            or comparison_seeds != expected_comparison_seeds):
         raise ExperimentRegistryError("LOT-055 per-zone/per-comparison bootstrap seeds are not frozen")
     if (not isinstance(protocol["multiplicity_family"], list)
             or protocol["multiplicity_family"] != [
