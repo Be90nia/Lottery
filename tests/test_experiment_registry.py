@@ -158,6 +158,50 @@ class ExperimentRegistryTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(self.registry.snapshot()["event_count"], 1)
 
+    def test_verification_snapshot_binds_projection_and_full_event_chain(self):
+        empty = self.registry.verification_snapshot()
+        self.assertEqual(empty["event_count"], 0)
+        self.assertEqual(empty["event_chain_head_sha256"], "0" * 64)
+        self.assertEqual(empty["events"], [])
+
+        registered = self.register_confirmatory()
+        config = experiment_spec()["trial_plan"][0]
+        self.registry.start_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="verification-snapshot-attempt",
+            config=config,
+            actor="test-suite",
+        )
+        self.registry.finish_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="verification-snapshot-attempt",
+            terminal_status="succeeded",
+            result_sha256=digest("verification-snapshot-result"),
+            artifact_sha256=digest("verification-snapshot-artifact"),
+            actor="test-suite",
+        )
+        verified = self.registry.verification_snapshot()
+        self.assertEqual(verified["event_count"], 3)
+        self.assertEqual(len(verified["events"]), 3)
+        self.assertEqual(
+            verified["event_chain_head_sha256"],
+            verified["events"][-1]["event_hash"],
+        )
+        self.assertEqual(
+            verified["experiments"][registered["experiment_id"]]["attempts"]
+            ["verification-snapshot-attempt"]["status"],
+            "succeeded",
+        )
+
+    def test_verification_snapshot_rejects_tampered_event_chain(self):
+        self.register_confirmatory()
+        raw = self.registry.events_path.read_bytes()
+        self.registry.events_path.write_bytes(
+            raw.replace(b"experiment_registered", b"experiment_corrupted", 1)
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "hash chain"):
+            self.registry.verification_snapshot()
+
     def test_trial_must_match_preregistered_configuration_and_failures_are_retained(self):
         registered = self.register_confirmatory()
         experiment_id = registered["experiment_id"]
