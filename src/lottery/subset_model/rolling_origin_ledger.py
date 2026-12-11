@@ -137,13 +137,21 @@ def _normalize_experiment_binding(experiment_binding: dict | None) -> dict | Non
         not isinstance(approval_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", approval_sha256) is None
     ):
         raise ValueError("experiment binding approval digest is malformed")
-    if schema == "lottery.experiment-run-binding/v2" and (
-        trial_config.get("zones") != ["front", "back"]
-        or trial_config.get("model_order") != list(MODEL_ORDER)
-        or not isinstance(trial_config.get("target_manifest_sha256"), str)
-        or re.fullmatch(r"[0-9a-f]{64}", trial_config["target_manifest_sha256"]) is None
-    ):
-        raise ValueError("confirmatory trial config does not bind the complete LOT-055 target/model family")
+    if schema == "lottery.experiment-run-binding/v2":
+        if (
+            trial_config.get("zones") != ["front", "back"]
+            or trial_config.get("model_order") != list(MODEL_ORDER)
+            or not isinstance(trial_config.get("target_manifest_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", trial_config["target_manifest_sha256"]) is None
+        ):
+            raise ValueError("confirmatory trial config does not bind the complete LOT-055 target/model family")
+        for field in (
+            "approval_disposition", "approval_disposition_reason",
+            "legacy_parent_issue_url", "legacy_child_registration_comment_url",
+            "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
+        ):
+            if trial_config.get(field) != experiment_binding[field]:
+                raise ValueError(f"confirmatory trial config does not bind {field}")
     try:
         execution_context = validate_execution_context(
             experiment_binding["execution_context"],
