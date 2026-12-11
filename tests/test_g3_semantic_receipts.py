@@ -6,12 +6,14 @@ import math
 import tempfile
 import unittest
 import shutil
+from unittest.mock import patch
 from datetime import date, timedelta
 from pathlib import Path
 
 from lottery.subset_model.artifact import canonicalize
 from g3_registry_fixture import bind_g3_fixture
 from lottery.readiness_receipts import ReceiptVerificationError, _verify_g3_evidence_bundle
+from lottery.experiment_registry import ExperimentRegistry
 
 
 class G3SemanticEvidenceTests(unittest.TestCase):
@@ -398,6 +400,30 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             "independent LOT-064 registry replay failed",
         ):
             self.verify()
+
+    def test_final_verifier_binds_registry_execution_context_to_run_manifest(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+
+        def altered_snapshot(registry):
+            snapshot = original(registry)
+            experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+            attempt = experiment["attempts"][binding["attempt_id"]]
+            attempt["execution_context"] = {
+                **attempt["execution_context"],
+                "run_id": "45139999999",
+            }
+            return snapshot
+
+        with patch(
+            "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+            new=altered_snapshot,
+        ):
+            with self.assertRaisesRegex(
+                ReceiptVerificationError,
+                "independent LOT-064 registration/attempt replay",
+            ):
+                self.verify()
 
     def test_final_verifier_reads_back_each_durable_object(self):
         object_paths = list(
