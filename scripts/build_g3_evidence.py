@@ -248,7 +248,8 @@ def _verify_registry_binding(
             supplied_projection = _strict_json(registration_raw, "LOT-055 v2 preregistration projection")
         except (ExperimentRegistryError, ValueError, TypeError) as exc:
             raise G3EvidenceBuildError("LOT-064 v2 confirmatory protocol projection is invalid") from exc
-        if (projected != supplied_projection
+        if (canonicalize(supplied_projection) + b"\n" != registration_raw
+                or projected != supplied_projection
                 or spec.get("experiment_class") != "confirmatory"
                 or spec.get("outcomes_observed") is not False
                 or spec.get("holdout_accessed") is not False
