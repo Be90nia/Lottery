@@ -371,6 +371,32 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                     )
             self.assertEqual(registry.verification_snapshot()["event_count"], 1)
 
+
+    def test_runner_rejects_snapshot_or_target_drift_before_attempt_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec, registration, trial_id = register_confirmatory_spec(registry)
+            env = actions_environment()
+            rows = snapshot_rows()
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                runner.subprocess,
+                "run",
+                return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
+            ):
+                with self.assertRaisesRegex(ValueError, "training snapshot differs"):
+                    runner._start_confirmatory_registered_execution(
+                        registry.root, registration["experiment_id"], trial_id,
+                        rows, digest("wrong-snapshot"),
+                    )
+                wrong_targets = copy.deepcopy(rows)
+                wrong_targets[-1]["draw_id"] = "26133"
+                with self.assertRaisesRegex(ValueError, "target IDs or training cutoff differ"):
+                    runner._start_confirmatory_registered_execution(
+                        registry.root, registration["experiment_id"], trial_id,
+                        wrong_targets, spec["training_snapshot_sha256"],
+                    )
+            self.assertEqual(registry.verification_snapshot()["event_count"], 1)
+
     def test_confirmatory_ids_cannot_be_ignored_by_unbound_runner_mode(self):
         with patch.object(runner, "_load_and_validate", side_effect=AssertionError("evaluator input loaded")):
             with self.assertRaisesRegex(ValueError, "require --require-execution-binding"):
