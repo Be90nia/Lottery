@@ -1,6 +1,7 @@
 import hashlib
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from lottery.experiment_registry import (
@@ -613,6 +614,41 @@ class ExperimentRegistryTests(unittest.TestCase):
         )
         child = self.registry.register_experiment(exploratory_child, actor="test-suite")
         self.assertIn(child["experiment_id"], self.registry.snapshot()["experiments"])
+
+    def test_verification_snapshot_binds_projection_and_event_chain_head(self):
+        registered = self.register_confirmatory()
+        self.registry.start_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="verification-snapshot",
+            config=experiment_spec()["trial_plan"][0],
+            actor="test-suite",
+        )
+        with patch.object(
+            self.registry, "_read_events", wraps=self.registry._read_events
+        ) as read_events:
+            snapshot = self.registry.verification_snapshot()
+        self.assertEqual(read_events.call_count, 1)
+        events = self.registry._read_events()
+        self.assertEqual(snapshot["event_count"], len(events))
+        self.assertEqual(
+            snapshot["event_chain_head_sha256"], events[-1]["event_hash"]
+        )
+        self.assertIn(registered["experiment_id"], snapshot["experiments"])
+
+    def test_verification_snapshot_rejects_tampered_event_chain(self):
+        registered = self.register_confirmatory()
+        self.registry.start_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="verification-tamper",
+            config=experiment_spec()["trial_plan"][0],
+            actor="test-suite",
+        )
+        raw = self.registry.events_path.read_bytes()
+        self.registry.events_path.write_bytes(
+            raw.replace(b"trial_started", b"trial_corrupt", 1)
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "hash chain failed"):
+            self.registry.verification_snapshot()
 
     def test_event_hash_chain_detects_tampering(self):
         registered = self.register_confirmatory()
