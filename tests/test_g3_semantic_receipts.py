@@ -377,6 +377,29 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             {"path": self.ledger_path.name, "sha256": hashlib.sha256(self.ledger_raw).hexdigest()},
         ])
 
+    def test_final_verifier_replays_and_rejects_tampered_registry_chain(self):
+        events_path = self.root / "experiment-registry" / "events.jsonl"
+        raw = events_path.read_bytes()
+        self.assertIn(b"trial_started", raw)
+        events_path.write_bytes(raw.replace(b"trial_started", b"trial_corrupted", 1))
+        with self.assertRaisesRegex(
+            ReceiptVerificationError,
+            "independent LOT-064 registry replay failed",
+        ):
+            self.verify()
+
+    def test_final_verifier_reads_back_each_durable_object(self):
+        object_paths = list(
+            (self.root / "durable-store" / "objects" / "sha256").glob("*/*.bin")
+        )
+        self.assertEqual(len(object_paths), 4)
+        object_paths[0].unlink()
+        with self.assertRaisesRegex(
+            ReceiptVerificationError,
+            "independent LOT-065 durable object read-back failed",
+        ):
+            self.verify()
+
     def test_self_consistent_but_fabricated_target_date_is_rejected(self):
         chronology = json.loads(self.raw["chronological_targets"])
         shifted = (date.fromisoformat(chronology["target_dates"][0]) + timedelta(days=1)).isoformat()
