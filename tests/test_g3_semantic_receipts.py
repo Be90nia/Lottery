@@ -425,6 +425,26 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             ):
                 self.verify()
 
+    def test_exploratory_registry_spec_cannot_be_promoted_by_confirmatory_prereg(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+
+        def altered_snapshot(registry):
+            snapshot = original(registry)
+            experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+            experiment["registration"]["spec"]["experiment_class"] = "exploratory"
+            return snapshot
+
+        with patch(
+            "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+            new=altered_snapshot,
+        ):
+            with self.assertRaisesRegex(
+                ReceiptVerificationError,
+                "independent LOT-064 registration/attempt replay",
+            ):
+                self.verify()
+
     def test_final_verifier_reads_back_each_durable_object(self):
         object_paths = list(
             (self.root / "durable-store" / "objects" / "sha256").glob("*/*.bin")
