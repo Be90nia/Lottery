@@ -445,6 +445,37 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             ):
                 self.verify()
 
+    def test_registry_spec_protocol_fields_must_match_lot055_preregistration(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+        mutations = (
+            ("outcomes_observed", True),
+            ("holdout_accessed", True),
+            ("training_snapshot_sha256", "0" * 64),
+            ("target_manifest_sha256", "1" * 64),
+            ("multiplicity_family", ["unregistered-hypothesis"]),
+            ("bootstrap_replicates", 999),
+            ("block_length", 49),
+        )
+
+        for field, value in mutations:
+            with self.subTest(field=field):
+                def altered_snapshot(registry, field=field, value=value):
+                    snapshot = original(registry)
+                    experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+                    experiment["registration"]["spec"][field] = value
+                    return snapshot
+
+                with patch(
+                    "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+                    new=altered_snapshot,
+                ):
+                    with self.assertRaisesRegex(
+                        ReceiptVerificationError,
+                        "independent LOT-064 registration/attempt replay",
+                    ):
+                        self.verify()
+
     def test_final_verifier_reads_back_each_durable_object(self):
         object_paths = list(
             (self.root / "durable-store" / "objects" / "sha256").glob("*/*.bin")
