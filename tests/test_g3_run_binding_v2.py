@@ -314,7 +314,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=False), patch.object(
                 runner.subprocess,
                 "run",
-                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+                return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
             ):
                 loaded_registry, binding = runner._start_confirmatory_registered_execution(
                     registry.root, registration["experiment_id"], trial_id,
@@ -340,7 +340,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
                 runner.subprocess,
                 "run",
-                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+                return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
             ):
                 with self.assertRaisesRegex(ValueError, "not present in the immutable registered trial plan"):
                     runner._start_confirmatory_registered_execution(
