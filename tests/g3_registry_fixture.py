@@ -194,6 +194,7 @@ def bind_g3_fixture(
         "registry_attempt_id": attempt_id,
         "execution_id": execution_id,
         "approval_sha256": registered["approval_sha256"],
+        "execution_context": context,
     }
     run_manifest.setdefault("output_files", {})["model-artifact-provenance.jsonl"] = {
         "sha256": _sha(provenance_raw),
