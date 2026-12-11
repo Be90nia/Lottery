@@ -6,6 +6,7 @@ registry specification. It never fills protocol fields from run outputs.
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any
 
 from .experiment_registry import (
@@ -73,7 +74,7 @@ def project_registered_lot055_preregistration(
     experiment_id: str,
 ) -> dict[str, Any]:
     """Project only a replay-verified, approval-bearing LOT-064 v2 registration."""
-    if not isinstance(experiment_id, str) or len(experiment_id) != 64:
+    if not isinstance(experiment_id, str) or re.fullmatch(r"[0-9a-f]{64}", experiment_id) is None:
         raise G3ProtocolError("registry experiment ID must be a lowercase SHA-256")
     registry = ExperimentRegistry(registry_root)
     try:
@@ -89,7 +90,7 @@ def project_registered_lot055_preregistration(
         or registration.get("experiment_id") != experiment_id
         or registration.get("spec_sha256") != experiment_id
         or not isinstance(registration.get("approval_sha256"), str)
-        or len(registration["approval_sha256"]) != 64
+        or re.fullmatch(r"[0-9a-f]{64}", registration["approval_sha256"]) is None
     ):
         raise G3ProtocolError("LOT-064 v2 registration lacks its content-addressed protected approval")
     projection = project_lot055_preregistration(registration.get("spec"))
