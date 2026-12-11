@@ -5,6 +5,7 @@ import hashlib
 import unittest
 
 from lottery.execution_context import execution_context_from_env
+from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, _execution_binding_expectations
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.rolling_origin_ledger import (
     MODEL_ORDER,
@@ -85,6 +86,48 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
         self.assertEqual(normalized["schema"], "lottery.experiment-run-binding/v2")
         self.assertEqual(normalized["lot055_protocol_sha256"], binding["lot055_protocol_sha256"])
         self.assertEqual(normalized["execution_id"], binding["execution_context"]["execution_id"])
+
+
+    def test_registry_replay_expectations_bind_v2_protocol_digest(self):
+        binding = confirmatory_binding()
+        protocol = {
+            "schema": "lottery.g3-protocol-contract/v1",
+            "protocol_id": "LOT-055-v1",
+        }
+        spec = {
+            "schema": EXPERIMENT_SCHEMA_V2,
+            "experiment_class": "confirmatory",
+            "trial_plan": [binding["trial_config"]],
+            "target_draw_ids": ["26131", "26132"],
+            "target_manifest_sha256": binding["trial_config"]["target_manifest_sha256"],
+            "lot055_protocol": protocol,
+        }
+        experiment_id = binding["experiment_id"]
+        experiment = {
+            "registration": {
+                "spec": spec,
+                "spec_sha256": experiment_id,
+            },
+        }
+        attempt = {
+            "config_sha256": binding["trial_id"],
+            "execution_context": binding["execution_context"],
+            "approval_sha256": binding["approval_sha256"],
+        }
+        expected = _execution_binding_expectations(
+            experiment_id,
+            experiment,
+            attempt,
+            binding["attempt_id"],
+            binding["execution_context"]["execution_id"],
+        )
+        self.assertEqual(expected["schema"], "lottery.experiment-run-binding/v2")
+        self.assertEqual(
+            expected["lot055_protocol_sha256"],
+            hashlib.sha256(canonicalize(protocol)).hexdigest(),
+        )
+        self.assertTrue(expected["approval_required"])
+        self.assertEqual(expected["approval_disposition"], "protected_approval")
 
     def test_confirmatory_binding_v2_rejects_each_unbound_or_unsafe_field(self):
         mutations = (
