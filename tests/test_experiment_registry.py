@@ -84,6 +84,19 @@ def g3_v2_spec():
     spec["multiplicity_family"] = [
         "candidate_vs_uniform:front", "candidate_vs_uniform:back"
     ]
+    spec["trial_plan"] = [{
+        "regularization_lambda": 1.0,
+        "optimizer": "lbfgs",
+        "zones": ["front", "back"],
+        "model_order": ["uniform", "expanding", "ewma", "exponential_family"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "approval_disposition": "protected_approval",
+        "approval_disposition_reason": "Protected approval receipt verified before execution.",
+        "legacy_parent_issue_url": None,
+        "legacy_child_registration_comment_url": None,
+        "legacy_child_registration_comment_sha256": None,
+        "parent_lineage_disposition": "new_confirmatory_root",
+    }]
     spec["lot055_protocol"] = {
         "schema": "lottery.g3-protocol-contract/v1",
         "protocol_id": "LOT-055-v1",
