@@ -375,8 +375,11 @@ class ExperimentRegistry:
                         "one GitHub Actions execution cannot be bound to multiple trial attempts"
                     )
 
-    def _snapshot_unlocked(self) -> dict[str, Any]:
-        events = self._read_events()
+    def _snapshot_unlocked(
+        self, events: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        if events is None:
+            events = self._read_events()
         experiments: dict[str, dict[str, Any]] = {}
         execution_ids: dict[str, tuple[str, str]] = {}
         for event in events:
@@ -594,6 +597,18 @@ class ExperimentRegistry:
     def snapshot(self) -> dict[str, Any]:
         with ledger_lock(self.events_path):
             return self._snapshot_unlocked()
+
+    def verification_snapshot(self) -> dict[str, Any]:
+        """Return a lock-consistent projection and event-chain identity."""
+        with ledger_lock(self.events_path):
+            events = self._read_events()
+            projection = self._snapshot_unlocked(events)
+            return {
+                **projection,
+                "event_chain_head_sha256": (
+                    events[-1]["event_hash"] if events else "0" * 64
+                ),
+            }
 
     def register_experiment(
         self,
