@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,6 +125,35 @@ class FileSystemObjectStoreTests(unittest.TestCase):
                 operation_id=other["operation_id"],
                 expected_generation=0,
             )
+
+    def test_verify_commit_resolves_receipts_and_reads_back_exact_bytes(self):
+        staged, committed = self.stage_validate_commit()
+        verified = self.store.verify_commit(
+            operation_id=staged["operation_id"],
+            expected_content_sha256=hashlib.sha256(b"canonical snapshot").hexdigest(),
+        )
+        self.assertEqual(verified, committed)
+
+    def test_verify_commit_rejects_tampered_committed_object_bytes(self):
+        staged, committed = self.stage_validate_commit()
+        object_path = self.store._object_path(committed["content_sha256"])
+        object_path.write_bytes(b"tampered")
+        with self.assertRaisesRegex(StorageError, "byte length or SHA-256 mismatch"):
+            self.store.verify_commit(operation_id=staged["operation_id"])
+
+    def test_verify_commit_rejects_bytes_only_validation(self):
+        staged = self.store.stage(
+            idempotency_key="bytes-only-commit",
+            content=b"canonical snapshot",
+            media_type="application/x-ndjson",
+            schema_version="draw-snapshot/v1",
+            producer_commit="a" * 40,
+            producer_runtime="CPython 3.12",
+        )
+        self.store.validate(operation_id=staged["operation_id"])
+        self.store.commit(operation_id=staged["operation_id"])
+        with self.assertRaisesRegex(StorageError, "validation receipt does not bind"):
+            self.store.verify_commit(operation_id=staged["operation_id"])
 
     def test_semantic_validation_failure_never_creates_commit(self):
         staged = self.store.stage(
