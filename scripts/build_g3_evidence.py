@@ -439,15 +439,25 @@ def build_g3_evidence_bundle(
         raise G3EvidenceBuildError("run manifest target denominator/bounds mismatch")
 
     registration = _strict_json(registration_path.read_bytes(), "G3 registration")
-    if registration.get("schema") != "lottery.g3-preregistration/v1":
-        raise G3EvidenceBuildError("registration must use lottery.g3-preregistration/v1")
+    if registration.get("schema") not in (
+        "lottery.g3-preregistration/v1",
+        "lottery.g3-preregistration/v2",
+    ):
+        raise G3EvidenceBuildError("registration must use a supported LOT-055 preregistration schema")
     if registration.get("snapshot_sha256") != expected_snapshot_sha256:
         raise G3EvidenceBuildError("registration snapshot digest mismatch")
     if registration.get("target_manifest_sha256") != target_manifest_digest.removeprefix("sha256:"):
         raise G3EvidenceBuildError("registration target manifest digest mismatch")
-    legacy_label_digest = _legacy_label_digest(run_manifest)
-    if registration.get("experiment_id") != legacy_label_digest:
-        raise G3EvidenceBuildError("historical G3 record does not match the legacy label digest")
+    if registration["schema"] == "lottery.g3-preregistration/v1":
+        legacy_label_digest = _legacy_label_digest(run_manifest)
+        if registration.get("experiment_id") != legacy_label_digest:
+            raise G3EvidenceBuildError("historical G3 record does not match the legacy label digest")
+    else:
+        if (registration.get("experiment_id") != run_manifest.get("experiment_id")
+                or registration.get("experiment_class") != "confirmatory"
+                or registration.get("outcomes_observed_at_registration") is not False
+                or registration.get("holdout_accessed") is not False):
+            raise G3EvidenceBuildError("LOT-055 v2 projection does not bind the approved pre-outcome run identity")
     if registration.get("experiment_class") != run_manifest.get("experiment_class"):
         raise G3EvidenceBuildError("registration/run experiment class mismatch")
 
