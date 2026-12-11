@@ -390,7 +390,7 @@ def _finish_registered_execution(
         storage_receipts_sha256=storage_receipts_sha256,
         actor=execution["actor"],
     )
-    snapshot = registry.snapshot()
+    snapshot = registry.verification_snapshot()
     attempt = snapshot["experiments"][binding["experiment_id"]]["attempts"][binding["attempt_id"]]
     if (attempt.get("status") != "succeeded"
             or attempt.get("execution_id") != execution["execution_id"]
@@ -398,19 +398,14 @@ def _finish_registered_execution(
             or attempt.get("artifact_sha256") != artifacts_sha256
             or attempt.get("storage_receipts_sha256") != storage_receipts_sha256):
         raise ValueError("terminal registry attempt does not match committed/read-back-verified outputs")
-    events = registry._read_events()
-    start_event_id = hashlib.sha256(
-        f"{binding['experiment_id']}:{binding['attempt_id']}:start".encode("utf-8")
-    ).hexdigest()
-    terminal_event_id = hashlib.sha256(
-        f"{binding['experiment_id']}:{binding['attempt_id']}:finish".encode("utf-8")
-    ).hexdigest()
-    event_by_id = {event["event_id"]: event for event in events}
-    start_event = event_by_id.get(start_event_id)
-    terminal_event = event_by_id.get(terminal_event_id)
-    artifact_commit_event = event_by_id.get(artifact_commit["event_id"])
-    if start_event is None or artifact_commit_event is None or terminal_event is None:
-        raise ValueError("registry start/artifact-commit/terminal events are missing from the verified event chain")
+    start_event_id = attempt.get("started_event_id")
+    terminal_event_id = attempt.get("finished_event_id")
+    artifact_commit_event = attempt.get("artifacts_committed")
+    if (not start_event_id or not terminal_event_id
+            or not isinstance(artifact_commit_event, dict)
+            or not artifact_commit_event.get("event_id")
+            or not artifact_commit_event.get("event_hash")):
+        raise ValueError("registry start/artifact-commit/terminal event identities are missing from the atomic snapshot")
     receipt = {
         "schema": "lottery.experiment-run-receipt/v1",
         "experiment_id": binding["experiment_id"],
@@ -427,14 +422,14 @@ def _finish_registered_execution(
         "model_artifacts_sha256": artifacts_sha256,
         "storage_receipts_sha256": storage_receipts_sha256,
         "storage_receipts": storage_receipts,
-        "event_count_at_terminal": events.index(terminal_event) + 1,
+        "event_count_at_terminal": attempt["event_count_at_terminal"],
         "start_event_id": start_event_id,
-        "start_event_sha256": start_event["event_hash"],
+        "start_event_sha256": attempt["started_event_hash"],
         "artifact_commit_event_id": artifact_commit_event["event_id"],
         "artifact_commit_event_sha256": artifact_commit_event["event_hash"],
         "terminal_event_id": terminal_event_id,
-        "terminal_event_sha256": terminal_event["event_hash"],
-        "event_chain_head_sha256": terminal_event["event_hash"],
+        "terminal_event_sha256": attempt["finished_event_hash"],
+        "event_chain_head_sha256": attempt["finished_event_hash"],
         "terminal_status": "succeeded",
         "execution_status": "completed",
         "scientific_result_status": manifest.get("status"),
@@ -446,7 +441,7 @@ def _finish_registered_execution(
         "legacy_child_registration_comment_url": binding["legacy_child_registration_comment_url"],
         "legacy_child_registration_comment_sha256": binding["legacy_child_registration_comment_sha256"],
         "parent_lineage_disposition": binding["parent_lineage_disposition"],
-        "recorded_at_utc": terminal_event["occurred_at_utc"],
+        "recorded_at_utc": attempt["finished_at_utc"],
     }
     receipt_path = output_dir / "registry-run-receipt.json"
     _write_once_bytes(receipt_path, canonicalize(receipt) + b"\n")
@@ -1321,7 +1316,7 @@ def run(
                 )
                 root = registry_root or output_path.parent / "experiment-registry"
                 registry = ExperimentRegistry(root)
-                snapshot = registry.snapshot()
+                snapshot = registry.verification_snapshot()
                 for experiment_id, experiment in snapshot["experiments"].items():
                     for attempt_id, attempt in experiment["attempts"].items():
                         if (attempt.get("execution_id") == execution["execution_id"]
