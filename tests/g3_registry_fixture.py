@@ -54,9 +54,7 @@ def bind_g3_fixture(
 ) -> tuple[bytes, dict[str, Any]]:
     """Create actual registry, execution, receipt, and durable-store evidence."""
     root.mkdir(parents=True, exist_ok=True)
-    provenance_raw = b""
     provenance_path = root / "model-artifact-provenance.jsonl"
-    provenance_path.write_bytes(provenance_raw)
 
     config = {"fixture": "g3-readiness-contract"}
     snapshot_paths = list(root.glob("*canonical-snapshot.jsonl"))
@@ -129,6 +127,27 @@ def bind_g3_fixture(
     )
     execution_id = started["execution_id"]
     trial_id = started["trial_id"]
+    artifact_ids = []
+    for line_number, line in enumerate(model_artifacts_raw.splitlines(), 1):
+        artifact = json.loads(line)
+        artifact_id = artifact.get("artifact_id")
+        if not isinstance(artifact_id, str) or artifact_id in artifact_ids:
+            raise AssertionError(f"fixture artifact ID missing or duplicated at line {line_number}")
+        artifact_ids.append(artifact_id)
+    provenance_raw = b"".join(
+        canonicalize({
+            "schema": "lottery.model-artifact-provenance/v1",
+            "artifact_id": artifact_id,
+            "experiment_id": experiment_id,
+            "trial_id": trial_id,
+            "attempt_id": attempt_id,
+            "execution_id": execution_id,
+            "evaluation_run_id": run_manifest["run_id"],
+        })
+        for artifact_id in artifact_ids
+    )
+    provenance_path.write_bytes(provenance_raw)
+    run_manifest["model_artifact_provenance_count"] = len(artifact_ids)
 
     run_manifest["experiment_binding"] = {
         "schema": "lottery.experiment-run-binding/v1",
