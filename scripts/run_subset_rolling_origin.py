@@ -390,7 +390,7 @@ def _finish_registered_execution(
         storage_receipts_sha256=storage_receipts_sha256,
         actor=execution["actor"],
     )
-    snapshot = registry.snapshot()
+    snapshot = registry.verification_snapshot()
     attempt = snapshot["experiments"][binding["experiment_id"]]["attempts"][binding["attempt_id"]]
     if (attempt.get("status") != "succeeded"
             or attempt.get("execution_id") != execution["execution_id"]
@@ -398,7 +398,7 @@ def _finish_registered_execution(
             or attempt.get("artifact_sha256") != artifacts_sha256
             or attempt.get("storage_receipts_sha256") != storage_receipts_sha256):
         raise ValueError("terminal registry attempt does not match committed/read-back-verified outputs")
-    events = registry._read_events()
+    events = snapshot["events"]
     start_event_id = hashlib.sha256(
         f"{binding['experiment_id']}:{binding['attempt_id']}:start".encode("utf-8")
     ).hexdigest()
