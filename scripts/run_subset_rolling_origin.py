@@ -1193,6 +1193,9 @@ def _run_impl(
     confirmatory_experiment_id: str | None = None,
     confirmatory_trial_id: str | None = None,
 ) -> dict:
+    if ((confirmatory_experiment_id is not None or confirmatory_trial_id is not None)
+            and not require_execution_binding):
+        raise ValueError("confirmatory registry IDs require --require-execution-binding")
     rows, digest = _load_and_validate(snapshot_path)
     registry = None
     experiment_binding = None
