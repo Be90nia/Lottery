@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from datetime import date, timedelta
 import os
 import tempfile
 import unittest
@@ -85,9 +86,29 @@ def confirmatory_binding():
     }
 
 
+
+def snapshot_rows():
+    start = date(2025, 1, 1)
+    first_draw_id = 25831
+    return [
+        {
+            "draw_id": f"{first_draw_id + index:05d}",
+            "draw_date": (start + timedelta(days=index)).isoformat(),
+        }
+        for index in range(302)
+    ]
+
+
 def confirmatory_spec():
     snapshot = digest("prospective-snapshot")
-    target_manifest = digest("prospective-target-manifest")
+    rows = snapshot_rows()
+    target_rows = rows[300:]
+    target_manifest = hashlib.sha256(canonicalize({
+        "targets": [
+            {"target_draw_id": row["draw_id"], "target_draw_date": row["draw_date"]}
+            for row in target_rows
+        ]
+    })).hexdigest()
     family = ["candidate_vs_uniform:front", "candidate_vs_uniform:back"]
     trial_config = {
         "regularization_lambda": 1.0,
@@ -318,6 +339,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             ):
                 loaded_registry, binding = runner._start_confirmatory_registered_execution(
                     registry.root, registration["experiment_id"], trial_id,
+                    snapshot_rows(), spec["training_snapshot_sha256"],
                 )
             self.assertEqual(loaded_registry.root, registry.root)
             self.assertEqual(binding["schema"], "lottery.experiment-run-binding/v2")
@@ -345,6 +367,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "not present in the immutable registered trial plan"):
                     runner._start_confirmatory_registered_execution(
                         registry.root, registration["experiment_id"], digest("unregistered-trial"),
+                        snapshot_rows(), spec["training_snapshot_sha256"],
                     )
             self.assertEqual(registry.verification_snapshot()["event_count"], 1)
 
