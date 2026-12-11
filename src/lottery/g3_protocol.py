@@ -10,6 +10,7 @@ from typing import Any
 
 from .experiment_registry import (
     EXPERIMENT_SCHEMA_V2,
+    ExperimentRegistry,
     ExperimentRegistryError,
     _validate_spec,
 )
@@ -65,3 +66,33 @@ def verify_lot055_preregistration_projection(
         raise G3ProtocolError("LOT-055 preregistration projection fields do not match the closed contract")
     if projection != expected:
         raise G3ProtocolError("LOT-055 preregistration projection differs from immutable LOT-064 spec")
+
+
+def project_registered_lot055_preregistration(
+    registry_root: str,
+    experiment_id: str,
+) -> dict[str, Any]:
+    """Project only a replay-verified, approval-bearing LOT-064 v2 registration."""
+    if not isinstance(experiment_id, str) or len(experiment_id) != 64:
+        raise G3ProtocolError("registry experiment ID must be a lowercase SHA-256")
+    registry = ExperimentRegistry(registry_root)
+    try:
+        snapshot = registry.verification_snapshot()
+    except (ExperimentRegistryError, OSError, ValueError, TypeError) as exc:
+        raise G3ProtocolError("LOT-064 registry replay failed before preregistration projection") from exc
+    experiment = snapshot["experiments"].get(experiment_id)
+    if experiment is None:
+        raise G3ProtocolError("LOT-064 experiment ID is not registered")
+    registration = experiment["registration"]
+    if (
+        registration.get("schema") != "lottery.experiment-registration/v1"
+        or registration.get("experiment_id") != experiment_id
+        or registration.get("spec_sha256") != experiment_id
+        or not isinstance(registration.get("approval_sha256"), str)
+        or len(registration["approval_sha256"]) != 64
+    ):
+        raise G3ProtocolError("LOT-064 v2 registration lacks its content-addressed protected approval")
+    projection = project_lot055_preregistration(registration.get("spec"))
+    if projection["experiment_id"] != experiment_id:
+        raise G3ProtocolError("LOT-055 projection identity differs from the replayed registry registration")
+    return projection
