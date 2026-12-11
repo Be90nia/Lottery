@@ -148,6 +148,32 @@ class ExperimentRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ExperimentRegistryError, "closed event schema"):
             self.registry._append_event_locked(event)
 
+    def test_verification_snapshot_binds_projection_and_event_chain_head(self):
+        empty = self.registry.verification_snapshot()
+        self.assertEqual(empty["event_count"], 0)
+        self.assertEqual(empty["event_chain_head_sha256"], "0" * 64)
+        self.assertEqual(empty["experiments"], {})
+
+        registered = self.register_confirmatory()
+        verified = self.registry.verification_snapshot()
+        events = self.registry._read_events()
+        self.assertEqual(verified["event_count"], len(events))
+        self.assertEqual(
+            verified["event_chain_head_sha256"], events[-1]["event_hash"]
+        )
+        self.assertEqual(
+            set(verified["experiments"]), {registered["experiment_id"]}
+        )
+
+    def test_verification_snapshot_rejects_tampered_event_chain(self):
+        self.register_confirmatory()
+        raw = self.registry.events_path.read_bytes()
+        self.registry.events_path.write_bytes(
+            raw.replace(b"experiment_registered", b"experiment_corrupted", 1)
+        )
+        with self.assertRaisesRegex(ExperimentRegistryError, "hash chain failed"):
+            self.registry.verification_snapshot()
+
     def test_registration_retry_is_idempotent(self):
         first = self.register_confirmatory()
         second = self.registry.register_experiment(
