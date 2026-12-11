@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from lottery.execution_context import ExecutionContextError, validate_execution_context
 from lottery.experiment_registry import (
     EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2,
     ExperimentRegistry, ExperimentRegistryError,
@@ -500,8 +501,12 @@ def build_g3_evidence_bundle(
     if registration.get("target_manifest_sha256") != target_manifest_digest.removeprefix("sha256:"):
         raise G3EvidenceBuildError("registration target manifest digest mismatch")
     legacy_label_digest = _legacy_label_digest(run_manifest)
-    if registration.get("experiment_id") != legacy_label_digest:
-        raise G3EvidenceBuildError("historical G3 record does not match the legacy label digest")
+    binding = run_manifest.get("experiment_binding")
+    allowed_registration_ids = {legacy_label_digest}
+    if isinstance(binding, dict) and isinstance(binding.get("experiment_id"), str):
+        allowed_registration_ids.add(binding["experiment_id"])
+    if registration.get("experiment_id") not in allowed_registration_ids:
+        raise G3EvidenceBuildError("G3 preregistration does not match either the preserved legacy label or bound registry identity")
     if registration.get("experiment_class") != run_manifest.get("experiment_class"):
         raise G3EvidenceBuildError("registration/run experiment class mismatch")
 
