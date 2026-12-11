@@ -16,7 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.experiment_registry import (
+    EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2,
+    ExperimentRegistry, ExperimentRegistryError,
+)
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.exponential import ExponentialFamily
@@ -152,6 +155,29 @@ def _legacy_label_digest(run_manifest: dict[str, Any]) -> str:
     return _sha256(label.encode("utf-8"))
 
 
+def _lot055_preregistration_projection(experiment_id: str, protocol: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": "lottery.g3-preregistration/v1",
+        "protocol_id": protocol["protocol_id"],
+        "experiment_id": experiment_id,
+        "experiment_class": protocol["experiment_class"],
+        "outcomes_observed_at_registration": protocol["outcomes_observed_at_registration"],
+        "snapshot_sha256": protocol["snapshot_sha256"],
+        "target_manifest_sha256": protocol["target_manifest_sha256"],
+        "model_ids": protocol["model_ids"],
+        "bootstrap_replicates": protocol["bootstrap_replicates"],
+        "block_length": protocol["block_length"],
+        "bootstrap_seed": protocol["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": protocol["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": protocol["bootstrap_seeds_by_zone_and_comparison"],
+        "multiplicity_family": protocol["multiplicity_family"],
+        "alpha": protocol["alpha"],
+        "calibration_method": protocol["calibration_method"],
+        "calibration_tolerance": protocol["calibration_tolerance"],
+        "holdout_accessed": protocol["holdout_accessed"],
+    }
+
+
 def _verify_registry_binding(
     *,
     run_manifest: dict[str, Any],
@@ -175,15 +201,10 @@ def _verify_registry_binding(
             "registry_experiment_id": None,
             "trial_id": None,
             "execution_id": None,
-            "reason": (
-                "The historical run manifest has no LOT-064 registry, trial, or "
-                "concrete evaluator execution binding. A hash of its display label "
-                "is not proof of registry admission."
-            ),
+            "reason": "The historical run has no content-addressed LOT-064 execution binding.",
         }
     if not isinstance(binding, dict):
         raise G3EvidenceBuildError("run manifest experiment_binding must be an object or null")
-
     if (registry_root is None or registry_run_receipt_path is None
             or artifact_provenance_path is None or durable_store_root is None
             or storage_commit_receipts_path is None):
@@ -193,7 +214,7 @@ def _verify_registry_binding(
             "registry_experiment_id": binding.get("experiment_id"),
             "trial_id": binding.get("trial_id"),
             "execution_id": binding.get("execution_id"),
-            "reason": "registry root, terminal run receipt, or artifact provenance file was not supplied",
+            "reason": "registry, run receipt, provenance, or LOT-065 storage paths were not supplied",
         }
     if (not registry_root.is_dir() or not registry_run_receipt_path.is_file()
             or not artifact_provenance_path.is_file() or not durable_store_root.is_dir()
@@ -204,17 +225,19 @@ def _verify_registry_binding(
             "registry_experiment_id": binding.get("experiment_id"),
             "trial_id": binding.get("trial_id"),
             "execution_id": binding.get("execution_id"),
-            "reason": "one or more registry binding files are missing",
+            "reason": "one or more immutable registry/storage evidence files are missing",
         }
 
     required_binding = {
         "schema", "experiment_id", "spec_sha256", "approval_sha256",
-        "trial_id", "registry_attempt_id", "execution_id", "execution_context",
+        "approval_required", "approval_disposition", "approval_disposition_reason",
+        "legacy_parent_issue_url", "legacy_child_registration_comment_url",
+        "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
+        "experiment_class", "trial_id", "registry_attempt_id", "execution_id",
+        "execution_context",
     }
-    if not isinstance(binding, dict) or set(binding) != required_binding:
-        raise G3EvidenceBuildError("run manifest experiment_binding fields are invalid")
-    if binding.get("schema") != "lottery.experiment-run-binding/v1":
-        raise G3EvidenceBuildError("unsupported run manifest experiment_binding schema")
+    if set(binding) != required_binding or binding.get("schema") != "lottery.experiment-run-binding/v1":
+        raise G3EvidenceBuildError("run manifest experiment_binding fields/schema are invalid")
     experiment_id = binding["experiment_id"]
     trial_id = binding["trial_id"]
     attempt_id = binding["registry_attempt_id"]
@@ -229,20 +252,37 @@ def _verify_registry_binding(
     try:
         registry = ExperimentRegistry(registry_root)
         snapshot = registry.verification_snapshot()
-    except (ExperimentRegistryError, OSError, ValueError) as exc:
-        raise G3EvidenceBuildError("LOT-064 registry snapshot or event chain is invalid") from exc
-    experiment = snapshot["experiments"].get(experiment_id)
+        experiment = snapshot["experiments"].get(experiment_id)
+    except (ExperimentRegistryError, OSError, ValueError, TypeError) as exc:
+        raise G3EvidenceBuildError("LOT-064 registry replay or LOT-065 storage verification failed") from exc
     if experiment is None:
         raise G3EvidenceBuildError("run manifest experiment_id does not resolve in LOT-064 registry")
     registration = experiment["registration"]
-    spec = registration["spec"]
-    if (registration.get("spec_sha256") != binding["spec_sha256"]
-            or registration.get("approval_sha256") != binding["approval_sha256"]
-            or spec.get("experiment_class") != "exploratory"
-            or spec.get("outcomes_observed") is not True
-            or spec.get("holdout_accessed") is not False
-            or spec.get("source_evidence_sha256") != _sha256(registration_raw)):
-        raise G3EvidenceBuildError("LOT-064 registration does not bind the exact retrospective G3 source/class")
+    spec = registration.get("spec")
+    if (registration.get("schema") != "lottery.experiment-registration/v1"
+            or registration.get("experiment_id") != experiment_id
+            or registration.get("spec_sha256") != experiment_id
+            or not isinstance(spec, dict)
+            or registration.get("approval_sha256") != binding["approval_sha256"]):
+        raise G3EvidenceBuildError("immutable LOT-064 registration does not match run manifest binding")
+    if spec.get("schema") == EXPERIMENT_SCHEMA_V2:
+        protocol = spec.get("lot055_protocol")
+        if not isinstance(protocol, dict):
+            raise G3EvidenceBuildError("v2 registration is missing its immutable LOT-055 protocol contract")
+        expected_preregistration = _lot055_preregistration_projection(experiment_id, protocol)
+        if canonicalize(expected_preregistration) + b"\n" != registration_raw:
+            raise G3EvidenceBuildError("LOT-055 preregistration is not the exact projection of the immutable v2 registry spec")
+        if (spec.get("experiment_class") != "confirmatory"
+                or spec.get("outcomes_observed") is not False
+                or spec.get("holdout_accessed") is not False):
+            raise G3EvidenceBuildError("v2 registry spec is not a prospective confirmatory registration")
+    elif spec.get("schema") == EXPERIMENT_SCHEMA:
+        if (spec.get("experiment_class") != "exploratory"
+                or spec.get("outcomes_observed") is not True
+                or spec.get("holdout_accessed") is not False):
+            raise G3EvidenceBuildError("legacy v1 G3 registration must remain explicitly retrospective exploratory")
+    else:
+        raise G3EvidenceBuildError("unsupported immutable experiment specification version")
     if trial_id not in {_sha256(canonicalize(item)) for item in spec.get("trial_plan", [])}:
         raise G3EvidenceBuildError("run manifest trial_id is not in the immutable registered trial plan")
 
@@ -256,113 +296,145 @@ def _verify_registry_binding(
             or attempt.get("approval_sha256") != binding["approval_sha256"]):
         raise G3EvidenceBuildError("registry trial attempt does not match run manifest identities")
 
+    try:
+        validate_execution_context(
+            binding["execution_context"],
+            expected_repository="Be90nia/Lottery",
+            expected_repository_id="1461523125",
+            expected_workflow_path=".github/workflows/subset-research.yml",
+        )
+    except (ExecutionContextError, KeyError, TypeError, ValueError) as exc:
+        raise G3EvidenceBuildError("registered execution context is not from the trusted workflow allowlist") from exc
+
     receipt_raw = registry_run_receipt_path.read_bytes()
     receipt = _strict_json(receipt_raw, "registry run receipt")
     if canonicalize(receipt) + b"\n" != receipt_raw:
         raise G3EvidenceBuildError("registry run receipt is not canonical JSON")
-    run_manifest_sha256 = _sha256(run_manifest_raw)
-    model_artifacts_sha256 = _sha256(model_artifacts_raw)
-    event_head = snapshot["event_chain_head_sha256"]
+    manifest_digest = _sha256(run_manifest_raw)
+    artifacts_digest = _sha256(model_artifacts_raw)
+    provenance_raw = artifact_provenance_path.read_bytes()
+    provenance_digest = _sha256(provenance_raw)
+    storage_raw = storage_commit_receipts_path.read_bytes()
+    storage_bundle = _strict_json(storage_raw, "LOT-065 storage receipts")
+    storage_digest = _sha256(storage_raw)
+    committed = attempt.get("artifacts_committed")
+    if not isinstance(committed, dict):
+        raise G3EvidenceBuildError("successful registry attempt lacks an artifacts_committed event")
+    if (attempt.get("result_sha256") != manifest_digest
+            or attempt.get("artifact_sha256") != artifacts_digest
+            or attempt.get("storage_receipts_sha256") != storage_digest
+            or committed.get("execution_id") != execution_id
+            or committed.get("result_sha256") != manifest_digest
+            or committed.get("artifact_sha256") != artifacts_digest
+            or committed.get("storage_receipts_sha256") != storage_digest):
+        raise G3EvidenceBuildError("terminal registry attempt and LOT-065 artifact commit do not bind exact output digests")
+
+    output_declarations = run_manifest.get("output_files")
+    if not isinstance(output_declarations, dict) or set(output_declarations) != {
+        "target-score-ledger.jsonl", "model-artifacts.jsonl",
+        "model-artifact-provenance.jsonl", "subset-model-rolling-origin.json",
+    }:
+        raise G3EvidenceBuildError("run manifest output inventory differs from the closed LOT-065 G3 set")
+    expected_outputs = {"run_manifest.json": run_manifest_raw}
+    for filename, declaration in output_declarations.items():
+        if filename == "target-score-ledger.jsonl":
+            raw = ledger_path.read_bytes()
+        elif filename == "model-artifacts.jsonl":
+            raw = model_artifacts_raw
+        elif filename == "model-artifact-provenance.jsonl":
+            raw = provenance_raw
+        else:
+            raw = (ledger_path.parent / filename).read_bytes()
+        if (not isinstance(declaration, dict)
+                or declaration.get("sha256") != _sha256(raw)
+                or declaration.get("bytes") != len(raw)):
+            raise G3EvidenceBuildError(f"run manifest output declaration does not match exact bytes: {filename}")
+        expected_outputs[filename] = raw
+
+    if (canonicalize(storage_bundle) + b"\n" != storage_raw
+            or not isinstance(storage_bundle, dict)
+            or set(storage_bundle) != set(expected_outputs)
+            or committed.get("output_files") != sorted(expected_outputs)):
+        raise G3EvidenceBuildError("LOT-065 storage receipt inventory is not the exact manifest output set")
+    store = FileSystemObjectStore(durable_store_root)
+    for filename, raw in expected_outputs.items():
+        entry = storage_bundle.get(filename)
+        if (not isinstance(entry, dict)
+                or set(entry) != {
+                    "operation_id", "content_sha256", "byte_length",
+                    "stage_manifest_sha256", "validation_receipt_sha256",
+                    "commit_receipt_sha256", "publication_receipt_sha256",
+                    "pointer_name", "read_back_verified",
+                }
+                or entry.get("read_back_verified") is not True):
+            raise G3EvidenceBuildError(f"LOT-065 receipt entry is malformed: {filename}")
+        expected_operation_id = hashlib.sha256(
+            f"lot064-g3:{experiment_id}:{trial_id}:{execution_id}:{filename}".encode("utf-8")
+        ).hexdigest()
+        digest = _sha256(raw)
+        if (entry.get("operation_id") != expected_operation_id
+                or entry.get("content_sha256") != digest
+                or entry.get("byte_length") != len(raw)):
+            raise G3EvidenceBuildError(f"LOT-065 receipt does not bind exact output bytes: {filename}")
+        try:
+            verified_commit = store.verify_commit(
+                operation_id=expected_operation_id, expected_content_sha256=digest,
+            )
+            pointer = store.read_pointer(entry["pointer_name"])
+            publication_path = store.publications / f'{entry["pointer_name"]}.{expected_operation_id}.json'
+            publication_raw = publication_path.read_bytes()
+            publication = _strict_json(publication_raw, f"LOT-065 publication receipt {filename}")
+            stage_raw = store._operation_path(expected_operation_id).read_bytes()
+            validation_raw = store._validation_path(expected_operation_id).read_bytes()
+            commit_raw = store._commit_path(expected_operation_id).read_bytes()
+        except (StorageError, OSError, ValueError, TypeError, KeyError) as exc:
+            raise G3EvidenceBuildError(f"LOT-065 commit/pointer read-back failed: {filename}") from exc
+        expected_publication = {
+            "schema": "lottery.storage-publication/v1",
+            "pointer_name": entry["pointer_name"],
+            "generation": pointer["generation"],
+            "object_sha256": digest,
+            "operation_id": expected_operation_id,
+            "previous_object_sha256": pointer.get("previous_object_sha256"),
+        }
+        if "published_at_utc" in pointer:
+            expected_publication["published_at_utc"] = pointer["published_at_utc"]
+        if (hashlib.sha256(canonicalize(verified_commit)).hexdigest() != entry["commit_receipt_sha256"]
+                or _sha256(stage_raw) != entry["stage_manifest_sha256"]
+                or _sha256(validation_raw) != entry["validation_receipt_sha256"]
+                or _sha256(commit_raw) != entry["commit_receipt_sha256"]
+                or _sha256(publication_raw) != entry["publication_receipt_sha256"]
+                or publication != expected_publication
+                or pointer.get("last_operation_id") != expected_operation_id
+                or pointer.get("object_sha256") != digest):
+            raise G3EvidenceBuildError(f"LOT-065 receipt cross-links do not match committed bytes: {filename}")
+
     if (receipt.get("schema") != "lottery.experiment-run-receipt/v1"
             or receipt.get("experiment_id") != experiment_id
-            or receipt.get("spec_sha256") != binding["spec_sha256"]
+            or receipt.get("spec_sha256") != experiment_id
             or receipt.get("approval_sha256") != binding["approval_sha256"]
             or receipt.get("trial_id") != trial_id
             or receipt.get("attempt_id") != attempt_id
             or receipt.get("execution_id") != execution_id
             or receipt.get("evaluation_run_id") != run_manifest.get("run_id")
-            or receipt.get("run_manifest_sha256") != run_manifest_sha256
-            or receipt.get("model_artifacts_sha256") != model_artifacts_sha256
-            or receipt.get("event_count") != snapshot["event_count"]
-            or receipt.get("event_chain_head_sha256") != event_head
+            or receipt.get("run_manifest_sha256") != manifest_digest
+            or receipt.get("model_artifacts_sha256") != artifacts_digest
+            or receipt.get("storage_receipts_sha256") != storage_digest
+            or receipt.get("storage_receipts") != storage_bundle
+            or receipt.get("event_count_at_terminal") != attempt.get("event_count_at_terminal")
+            or receipt.get("event_chain_head_sha256") != attempt.get("finished_event_hash")
+            or receipt.get("start_event_id") != attempt.get("started_event_id")
+            or receipt.get("start_event_sha256") != attempt.get("started_event_hash")
+            or receipt.get("artifact_commit_event_id") != committed.get("event_id")
+            or receipt.get("artifact_commit_event_sha256") != committed.get("event_hash")
+            or receipt.get("terminal_event_id") != attempt.get("finished_event_id")
+            or receipt.get("terminal_event_sha256") != attempt.get("finished_event_hash")
             or receipt.get("terminal_status") != "succeeded"):
-        raise G3EvidenceBuildError("registry run receipt does not bind the manifest, artifacts, and event-chain head")
-    if (attempt.get("result_sha256") != run_manifest_sha256
-            or attempt.get("artifact_sha256") != model_artifacts_sha256):
-        raise G3EvidenceBuildError("terminal registry event digests do not match run outputs")
+        raise G3EvidenceBuildError("registry run receipt does not bind manifest, artifacts, and terminal event")
 
-    storage_raw = storage_commit_receipts_path.read_bytes()
-    storage_bundle = _strict_json(storage_raw, "storage commit receipt bundle")
-    storage_digest = _sha256(storage_raw)
-    if (canonicalize(storage_bundle) + b"\n" != storage_raw
-            or storage_bundle.get("schema") != "lottery.storage-commit-receipts/v1"
-            or storage_bundle.get("experiment_id") != experiment_id
-            or storage_bundle.get("trial_id") != trial_id
-            or storage_bundle.get("attempt_id") != attempt_id
-            or storage_bundle.get("execution_id") != execution_id
-            or storage_bundle.get("store_root") != "durable-store"
-            or receipt.get("storage_commit_receipts_sha256") != storage_digest
-            or attempt.get("storage_commit_receipts_sha256") != storage_digest):
-        raise G3EvidenceBuildError("storage commit receipt bundle is not bound to the terminal registry event")
-    required_outputs = {
-        "run_manifest.json": run_manifest_raw,
-        "target-score-ledger.jsonl": ledger_path.read_bytes(),
-        "model-artifacts.jsonl": model_artifacts_raw,
-        "model-artifact-provenance.jsonl": artifact_provenance_path.read_bytes(),
-    }
-    storage_receipts = storage_bundle.get("receipts")
-    if not isinstance(storage_receipts, list) or len(storage_receipts) != len(required_outputs):
-        raise G3EvidenceBuildError("storage commit receipt inventory is incomplete")
-    store = FileSystemObjectStore(durable_store_root)
-    seen_storage_names = set()
-    for item in storage_receipts:
-        if not isinstance(item, dict):
-            raise G3EvidenceBuildError("storage commit receipt entry is invalid")
-        filename = item.get("filename")
-        if filename not in required_outputs or filename in seen_storage_names:
-            raise G3EvidenceBuildError("storage commit receipt names are missing, duplicated, or unexpected")
-        source_bytes = required_outputs[filename]
-        expected_operation_id = hashlib.sha256(
-            f"{execution_id}:{filename}".encode("utf-8")
-        ).hexdigest()
-        if (item.get("operation_id") != expected_operation_id
-                or item.get("content_sha256") != _sha256(source_bytes)
-                or item.get("byte_length") != len(source_bytes)):
-            raise G3EvidenceBuildError(f"storage receipt does not bind exact output bytes: {filename}")
-        try:
-            verified_commit = store.verify_commit(
-                operation_id=item.get("operation_id"),
-                expected_content_sha256=item["content_sha256"],
-            )
-        except (StorageError, ValueError, OSError) as exc:
-            raise G3EvidenceBuildError(f"LOT-065 commit receipt failed verification: {filename}") from exc
-        if (hashlib.sha256(canonicalize(verified_commit)).hexdigest()
-                != item.get("commit_receipt_sha256")
-                or verified_commit.get("byte_length") != item["byte_length"]):
-            raise G3EvidenceBuildError(f"LOT-065 commit receipt digest mismatch: {filename}")
-        seen_storage_names.add(filename)
-    if seen_storage_names != set(required_outputs):
-        raise G3EvidenceBuildError("LOT-065 receipts do not cover every required run output")
-
-    provenance_raw = artifact_provenance_path.read_bytes()
-    declared_provenance = run_manifest.get("output_files", {}).get("model-artifact-provenance.jsonl", {})
-    if (declared_provenance.get("sha256") != _sha256(provenance_raw)
-            or declared_provenance.get("bytes") != len(provenance_raw)):
-        raise G3EvidenceBuildError("model artifact provenance bytes do not match run manifest")
-    artifact_ids = set()
-    for index, line in enumerate(model_artifacts_raw.splitlines(), 1):
-        artifact = _strict_json(line, f"model artifact line {index}")
-        artifact_id = artifact.get("artifact_id")
-        if not isinstance(artifact_id, str) or artifact_id in artifact_ids:
-            raise G3EvidenceBuildError("model artifact ledger contains a missing or duplicate artifact ID")
-        artifact_ids.add(artifact_id)
-    provenance_ids = set()
-    for index, line in enumerate(provenance_raw.splitlines(), 1):
-        item = _strict_json(line, f"model artifact provenance line {index}")
-        if (item.get("schema") != "lottery.model-artifact-provenance/v1"
-                or item.get("experiment_id") != experiment_id
-                or item.get("trial_id") != trial_id
-                or item.get("attempt_id") != attempt_id
-                or item.get("execution_id") != execution_id
-                or item.get("evaluation_run_id") != run_manifest.get("run_id")):
-            raise G3EvidenceBuildError("model artifact provenance contains a cross-run or cross-trial reference")
-        artifact_id = item.get("artifact_id")
-        if not isinstance(artifact_id, str) or artifact_id in provenance_ids:
-            raise G3EvidenceBuildError("model artifact provenance contains a missing or duplicate artifact ID")
-        provenance_ids.add(artifact_id)
-    if (provenance_ids != artifact_ids
-            or len(provenance_ids) != run_manifest.get("model_artifact_provenance_count")):
-        raise G3EvidenceBuildError("model artifact provenance does not cover the exact artifact inventory")
+    if (receipt.get("event_count_at_terminal") != attempt.get("event_count_at_terminal")
+            or receipt.get("event_chain_head_sha256") != attempt.get("finished_event_hash")):
+        raise G3EvidenceBuildError("registry receipt terminal event identity differs from the immutable registry projection")
 
     return {
         "schema": "lottery.g3-registry-binding/v1",
@@ -372,12 +444,12 @@ def _verify_registry_binding(
         "attempt_id": attempt_id,
         "execution_id": execution_id,
         "approval_sha256": binding["approval_sha256"],
-        "registry_event_count": snapshot["event_count"],
-        "event_chain_head_sha256": event_head,
+        "registry_event_count": attempt["event_count_at_terminal"],
+        "event_chain_head_sha256": attempt["finished_event_hash"],
         "registry_run_receipt_sha256": _sha256(receipt_raw),
-        "artifact_provenance_sha256": _sha256(provenance_raw),
+        "artifact_provenance_sha256": provenance_digest,
         "storage_commit_receipts_sha256": storage_digest,
-        "storage_commit_count": len(storage_receipts),
+        "storage_commit_count": len(storage_bundle),
     }
 
 
