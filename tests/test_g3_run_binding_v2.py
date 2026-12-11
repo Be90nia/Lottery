@@ -102,7 +102,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             "target_manifest_sha256": binding["trial_config"]["target_manifest_sha256"],
             "lot055_protocol": protocol,
         }
-        experiment_id = binding["experiment_id"]
+        experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
         experiment = {
             "registration": {
                 "spec": spec,
