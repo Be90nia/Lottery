@@ -295,6 +295,9 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
                                         "trial_id": experiment_binding["trial_id"],
                                         "attempt_id": experiment_binding["attempt_id"],
                                         "execution_id": experiment_binding["execution_id"],
+                                        **({
+                                            "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+                                        } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
                                         "approval_sha256": experiment_binding["approval_sha256"],
                                         "approval_required": experiment_binding["approval_required"],
                                         "approval_disposition": experiment_binding["approval_disposition"],
@@ -345,6 +348,9 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
                         "trial_id": experiment_binding["trial_id"],
                         "registry_attempt_id": experiment_binding["attempt_id"],
                         "execution_id": experiment_binding["execution_id"],
+                        **({
+                            "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+                        } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
                         "approval_sha256": experiment_binding["approval_sha256"],
                         "approval_required": experiment_binding["approval_required"],
                         "approval_disposition": experiment_binding["approval_disposition"],
@@ -405,8 +411,11 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
         "preregistration_revision": identity["preregistration_revision"],
         "experiment_registration_revision": identity["experiment_registration_revision"],
         "experiment_binding": ({
-            "schema": "lottery.experiment-run-binding/v1",
+            "schema": experiment_binding.get("schema", "lottery.experiment-run-binding/v1"),
             "experiment_id": experiment_binding["experiment_id"],
+            **({
+                "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+            } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
             "spec_sha256": experiment_binding["spec_sha256"],
             "approval_sha256": experiment_binding["approval_sha256"],
             "approval_required": experiment_binding["approval_required"],
