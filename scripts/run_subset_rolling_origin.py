@@ -300,8 +300,7 @@ def _finish_registered_execution(
         storage_commit_receipts_sha256=storage_receipts_sha256,
         actor=execution["actor"],
     )
-    snapshot = registry.snapshot()
-    events = registry._read_events()
+    snapshot = registry.verification_snapshot()
     receipt = {
         "schema": "lottery.experiment-run-receipt/v1",
         "experiment_id": binding["experiment_id"],
@@ -315,7 +314,7 @@ def _finish_registered_execution(
         "model_artifacts_sha256": artifacts_sha256,
         "storage_commit_receipts_sha256": storage_receipts_sha256,
         "event_count": snapshot["event_count"],
-        "event_chain_head_sha256": events[-1]["event_hash"] if events else None,
+        "event_chain_head_sha256": snapshot["event_chain_head_sha256"],
         "terminal_status": "succeeded",
         "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
     }
