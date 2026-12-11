@@ -179,6 +179,23 @@ class ExperimentRegistryTests(unittest.TestCase):
                 spec, hashlib.sha256(canonicalize(spec)).hexdigest()
             )
 
+    def test_lot055_v2_rejects_boolean_seed_values_even_when_equal_to_integer(self):
+        spec = lot055_confirmatory_spec()
+        protocol = spec["lot055_protocol"]
+        protocol["bootstrap_seed"] = 0
+        protocol["bootstrap_seeds_by_zone"] = {"front": 0, "back": True}
+        protocol["bootstrap_seeds_by_zone_and_comparison"] = {
+            "front": {"uniform": 0, "expanding": 1, "ewma": 2},
+            "back": {"uniform": 1, "expanding": 2, "ewma": 3},
+        }
+        spec["seed_commitment_sha256"] = hashlib.sha256(
+            canonicalize(protocol["bootstrap_seeds_by_zone_and_comparison"])
+        ).hexdigest()
+        with self.assertRaisesRegex(ExperimentRegistryError, "bootstrap seeds are not frozen"):
+            lot055_preregistration_projection(
+                spec, hashlib.sha256(canonicalize(spec)).hexdigest()
+            )
+
     def test_lot055_v2_confirmatory_registration_still_requires_protected_approval(self):
         spec = lot055_confirmatory_spec()
         registered = self.register_confirmatory(spec)
