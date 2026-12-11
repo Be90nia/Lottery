@@ -16,7 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.experiment_registry import (
+    EXPERIMENT_SCHEMA_V2, ExperimentRegistry, ExperimentRegistryError,
+    lot055_preregistration_projection,
+)
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.exponential import ExponentialFamily
@@ -237,8 +240,24 @@ def _verify_registry_binding(
     registration = experiment["registration"]
     spec = registration["spec"]
     if (registration.get("spec_sha256") != binding["spec_sha256"]
-            or registration.get("approval_sha256") != binding["approval_sha256"]
-            or spec.get("experiment_class") != "exploratory"
+            or registration.get("approval_sha256") != binding["approval_sha256"]):
+        raise G3EvidenceBuildError("LOT-064 registration digest/approval does not match the execution binding")
+    if spec.get("schema") == EXPERIMENT_SCHEMA_V2:
+        try:
+            projected = lot055_preregistration_projection(spec, experiment_id)
+            supplied_projection = _strict_json(registration_raw, "LOT-055 v2 preregistration projection")
+        except (ExperimentRegistryError, ValueError, TypeError) as exc:
+            raise G3EvidenceBuildError("LOT-064 v2 confirmatory protocol projection is invalid") from exc
+        if (canonicalize(supplied_projection) + b"\n" != registration_raw
+                or projected != supplied_projection
+                or spec.get("experiment_class") != "confirmatory"
+                or spec.get("outcomes_observed") is not False
+                or spec.get("holdout_accessed") is not False
+                or registration.get("approval_sha256") is None
+                or run_manifest.get("experiment_class") != "confirmatory"
+                or run_manifest.get("confirmatory_eligible") is not True):
+            raise G3EvidenceBuildError("LOT-064 v2 registration is not the approved pre-outcome LOT-055 protocol")
+    elif (spec.get("experiment_class") != "exploratory"
             or spec.get("outcomes_observed") is not True
             or spec.get("holdout_accessed") is not False
             or spec.get("source_evidence_sha256") != _sha256(registration_raw)):
@@ -421,15 +440,25 @@ def build_g3_evidence_bundle(
         raise G3EvidenceBuildError("run manifest target denominator/bounds mismatch")
 
     registration = _strict_json(registration_path.read_bytes(), "G3 registration")
-    if registration.get("schema") != "lottery.g3-preregistration/v1":
-        raise G3EvidenceBuildError("registration must use lottery.g3-preregistration/v1")
+    if registration.get("schema") not in (
+        "lottery.g3-preregistration/v1",
+        "lottery.g3-preregistration/v2",
+    ):
+        raise G3EvidenceBuildError("registration must use a supported LOT-055 preregistration schema")
     if registration.get("snapshot_sha256") != expected_snapshot_sha256:
         raise G3EvidenceBuildError("registration snapshot digest mismatch")
     if registration.get("target_manifest_sha256") != target_manifest_digest.removeprefix("sha256:"):
         raise G3EvidenceBuildError("registration target manifest digest mismatch")
-    legacy_label_digest = _legacy_label_digest(run_manifest)
-    if registration.get("experiment_id") != legacy_label_digest:
-        raise G3EvidenceBuildError("historical G3 record does not match the legacy label digest")
+    if registration["schema"] == "lottery.g3-preregistration/v1":
+        legacy_label_digest = _legacy_label_digest(run_manifest)
+        if registration.get("experiment_id") != legacy_label_digest:
+            raise G3EvidenceBuildError("historical G3 record does not match the legacy label digest")
+    else:
+        if (registration.get("experiment_id") != run_manifest.get("experiment_id")
+                or registration.get("experiment_class") != "confirmatory"
+                or registration.get("outcomes_observed_at_registration") is not False
+                or registration.get("holdout_accessed") is not False):
+            raise G3EvidenceBuildError("LOT-055 v2 projection does not bind the approved pre-outcome run identity")
     if registration.get("experiment_class") != run_manifest.get("experiment_class"):
         raise G3EvidenceBuildError("registration/run experiment class mismatch")
 

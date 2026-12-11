@@ -6,6 +6,8 @@ from pathlib import Path
 from lottery.experiment_registry import (
     EVENT_SCHEMA,
     EXPERIMENT_SCHEMA,
+    EXPERIMENT_SCHEMA_V2,
+    lot055_preregistration_projection,
     ExperimentApprovalError,
     ExperimentRegistry,
     ExperimentRegistryError,
@@ -74,6 +76,42 @@ def experiment_spec(*, experiment_class="confirmatory", parent=None, outcomes_ob
     }
 
 
+def lot055_confirmatory_spec():
+    spec = experiment_spec()
+    seed = 20261118
+    seeds_by_zone = {"front": seed, "back": seed + 1}
+    seeds_by_comparison = {
+        "front": {"uniform": seed, "expanding": seed + 1, "ewma": seed + 2},
+        "back": {"uniform": seed + 1, "expanding": seed + 2, "ewma": seed + 3},
+    }
+    spec["schema"] = EXPERIMENT_SCHEMA_V2
+    spec["seed_commitment_sha256"] = hashlib.sha256(
+        canonicalize(seeds_by_comparison)
+    ).hexdigest()
+    spec["lot055_protocol"] = {
+        "schema": "lottery.lot055-confirmatory-protocol/v1",
+        "protocol_id": "LOT-055-v1",
+        "snapshot_sha256": spec["training_snapshot_sha256"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "model_ids": {
+            "candidate": "exponential_family", "uniform": "uniform",
+            "expanding": "expanding", "ewma": "ewma",
+        },
+        "bootstrap_replicates": 1000,
+        "block_length": 50,
+        "bootstrap_seed": seed,
+        "bootstrap_seeds_by_zone": seeds_by_zone,
+        "bootstrap_seeds_by_zone_and_comparison": seeds_by_comparison,
+        "multiplicity_family": list(spec["multiplicity_family"]),
+        "alpha": 0.05,
+        "calibration_method": "marginal-inclusion-ece-10-bin-v1",
+        "calibration_tolerance": 0.05,
+        "holdout_accessed": False,
+        "outcomes_observed_at_registration": False,
+    }
+    return spec
+
+
 class ExperimentRegistryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -102,6 +140,68 @@ class ExperimentRegistryTests(unittest.TestCase):
             approval_verifier=self.verifier,
         )
         return result
+
+    def test_lot055_v2_projection_is_exactly_bound_to_full_lot064_spec(self):
+        spec = lot055_confirmatory_spec()
+        experiment_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+        projected = lot055_preregistration_projection(spec, experiment_id)
+        self.assertEqual(projected["schema"], "lottery.g3-preregistration/v2")
+        self.assertEqual(projected["experiment_id"], experiment_id)
+        self.assertEqual(projected["protocol_id"], "LOT-055-v1")
+        self.assertEqual(projected["snapshot_sha256"], spec["training_snapshot_sha256"])
+        self.assertEqual(projected["target_manifest_sha256"], spec["target_manifest_sha256"])
+        self.assertEqual(projected["model_ids"]["candidate"], "exponential_family")
+        self.assertEqual(projected["bootstrap_seeds_by_zone_and_comparison"]["back"]["ewma"], 20261121)
+        self.assertFalse(projected["outcomes_observed_at_registration"])
+        with self.assertRaisesRegex(ExperimentRegistryError, "full registry spec"):
+            lot055_preregistration_projection(spec, "f" * 64)
+
+    def test_lot055_v2_requires_exact_closed_nested_protocol_contract(self):
+        spec = lot055_confirmatory_spec()
+        spec["lot055_protocol"]["untrusted_extra"] = "not allowed"
+        with self.assertRaisesRegex(ExperimentRegistryError, "closed schema"):
+            lot055_preregistration_projection(
+                spec, hashlib.sha256(canonicalize(spec)).hexdigest()
+            )
+
+    def test_lot055_v2_rejects_seed_map_or_outer_contract_mismatch(self):
+        spec = lot055_confirmatory_spec()
+        spec["lot055_protocol"]["bootstrap_seeds_by_zone"]["back"] += 1
+        with self.assertRaisesRegex(ExperimentRegistryError, "per-zone/per-comparison"):
+            lot055_preregistration_projection(
+                spec, hashlib.sha256(canonicalize(spec)).hexdigest()
+            )
+
+        spec = lot055_confirmatory_spec()
+        spec["lot055_protocol"]["snapshot_sha256"] = digest("different-snapshot")
+        with self.assertRaisesRegex(ExperimentRegistryError, "training snapshot"):
+            lot055_preregistration_projection(
+                spec, hashlib.sha256(canonicalize(spec)).hexdigest()
+            )
+
+    def test_lot055_v2_rejects_boolean_seed_values_even_when_equal_to_integer(self):
+        spec = lot055_confirmatory_spec()
+        protocol = spec["lot055_protocol"]
+        protocol["bootstrap_seed"] = 0
+        protocol["bootstrap_seeds_by_zone"] = {"front": 0, "back": True}
+        protocol["bootstrap_seeds_by_zone_and_comparison"] = {
+            "front": {"uniform": 0, "expanding": 1, "ewma": 2},
+            "back": {"uniform": 1, "expanding": 2, "ewma": 3},
+        }
+        spec["seed_commitment_sha256"] = hashlib.sha256(
+            canonicalize(protocol["bootstrap_seeds_by_zone_and_comparison"])
+        ).hexdigest()
+        with self.assertRaisesRegex(ExperimentRegistryError, "bootstrap seeds are not frozen"):
+            lot055_preregistration_projection(
+                spec, hashlib.sha256(canonicalize(spec)).hexdigest()
+            )
+
+    def test_lot055_v2_confirmatory_registration_still_requires_protected_approval(self):
+        spec = lot055_confirmatory_spec()
+        registered = self.register_confirmatory(spec)
+        projected = lot055_preregistration_projection(spec, registered["experiment_id"])
+        self.assertEqual(projected["experiment_id"], registered["experiment_id"])
+        self.assertIsNotNone(registered["approval_sha256"])
 
     def test_confirmatory_registration_requires_protected_approval(self):
         with self.assertRaises(ExperimentApprovalError):

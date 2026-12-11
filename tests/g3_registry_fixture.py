@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from lottery.execution_context import execution_context_from_env
-from lottery.experiment_registry import ExperimentRegistry
+from lottery.experiment_registry import (
+    EXPERIMENT_SCHEMA_V2, ExperimentRegistry, lot055_preregistration_projection,
+)
 from lottery.storage import FileSystemObjectStore
 from lottery.subset_model.artifact import canonicalize
 
@@ -93,6 +95,34 @@ def bind_g3_fixture(
         "population_claim": "pooled",
         "population_evidence_sha256": None,
     }
+    if preregistration.get("schema") == "lottery.g3-preregistration/v2":
+        protocol = preregistration
+        spec["schema"] = EXPERIMENT_SCHEMA_V2
+        spec["seed_commitment_sha256"] = _sha(
+            canonicalize(protocol["bootstrap_seeds_by_zone_and_comparison"])
+        )
+        spec["lot055_protocol"] = {
+            "schema": "lottery.lot055-confirmatory-protocol/v1",
+            "protocol_id": protocol["protocol_id"],
+            "snapshot_sha256": protocol["snapshot_sha256"],
+            "target_manifest_sha256": protocol["target_manifest_sha256"],
+            "model_ids": dict(protocol["model_ids"]),
+            "bootstrap_replicates": protocol["bootstrap_replicates"],
+            "block_length": protocol["block_length"],
+            "bootstrap_seed": protocol["bootstrap_seed"],
+            "bootstrap_seeds_by_zone": dict(protocol["bootstrap_seeds_by_zone"]),
+            "bootstrap_seeds_by_zone_and_comparison": {
+                zone: dict(values)
+                for zone, values in protocol["bootstrap_seeds_by_zone_and_comparison"].items()
+            },
+            "multiplicity_family": list(protocol["multiplicity_family"]),
+            "alpha": protocol["alpha"],
+            "calibration_method": protocol["calibration_method"],
+            "calibration_tolerance": protocol["calibration_tolerance"],
+            "holdout_accessed": protocol["holdout_accessed"],
+            "outcomes_observed_at_registration": protocol["outcomes_observed_at_registration"],
+        }
+
     registry_root = root / "experiment-registry"
     registry = ExperimentRegistry(registry_root)
     experiment_id = _sha(canonicalize(spec))
@@ -113,6 +143,11 @@ def bind_g3_fixture(
             and expected.get("policy") == "LOT-064-confirmatory-v1"
         ),
     )
+    if spec["schema"] == EXPERIMENT_SCHEMA_V2:
+        projection = lot055_preregistration_projection(spec, experiment_id)
+        preregistration.clear()
+        preregistration.update(projection)
+        run_manifest["experiment_id"] = experiment_id
     context = _execution_context()
     attempt_id = "g3-fixture-attempt-1"
     started = registry.start_trial(

@@ -382,6 +382,63 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         }
         return _verify_g3_evidence_bundle(self.raw, self.root, release_manifest=release_manifest)
 
+    def test_lot055_v2_projection_must_match_registered_lot064_protocol(self):
+        self.prereg["schema"] = "lottery.g3-preregistration/v2"
+        self.prereg["experiment_id"] = "0" * 64
+        shutil.rmtree(self.root / "experiment-registry", ignore_errors=True)
+        shutil.rmtree(self.root / "durable-store", ignore_errors=True)
+        self.run_manifest.pop("manifest_sha256", None)
+        self.run_manifest_raw, registry_binding = bind_g3_fixture(
+            self.root,
+            preregistration=self.prereg,
+            run_manifest=self.run_manifest,
+            run_manifest_path=self.run_manifest_path,
+            ledger_raw=self.ledger_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            ledger_path=self.ledger_path,
+            model_artifacts_path=self.model_artifacts_path,
+        )
+        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
+        self.raw["preregistration"] = canonicalize(self.prereg)
+        self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self.raw["registry_execution_binding"] = canonicalize(registry_binding)
+        self.assertEqual(
+            self.prereg["experiment_id"],
+            registry_binding["registry_experiment_id"],
+        )
+        self.assertEqual(self.verify(), [
+            {"path": self.ledger_path.name, "sha256": hashlib.sha256(self.ledger_raw).hexdigest()},
+        ])
+        from scripts.build_g3_evidence import _verify_registry_binding, G3EvidenceBuildError
+        verified = _verify_registry_binding(
+            run_manifest=self.run_manifest,
+            run_manifest_raw=self.run_manifest_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            registration_raw=canonicalize(self.prereg) + b"\n",
+            registry_root=self.root / "experiment-registry",
+            registry_run_receipt_path=self.root / "registry-run-receipt.json",
+            artifact_provenance_path=self.root / "model-artifact-provenance.jsonl",
+            durable_store_root=self.root / "durable-store",
+            storage_commit_receipts_path=self.root / "storage-commit-receipts.json",
+            ledger_path=self.ledger_path,
+        )
+        self.assertEqual(verified["status"], "VERIFIED")
+        bad_projection = dict(self.prereg)
+        bad_projection["calibration_tolerance"] = 0.04
+        with self.assertRaisesRegex(G3EvidenceBuildError, "not the approved pre-outcome LOT-055 protocol"):
+            _verify_registry_binding(
+                run_manifest=self.run_manifest,
+                run_manifest_raw=self.run_manifest_raw,
+                model_artifacts_raw=self.model_artifacts_raw,
+                registration_raw=canonicalize(bad_projection) + b"\n",
+                registry_root=self.root / "experiment-registry",
+                registry_run_receipt_path=self.root / "registry-run-receipt.json",
+                artifact_provenance_path=self.root / "model-artifact-provenance.jsonl",
+                durable_store_root=self.root / "durable-store",
+                storage_commit_receipts_path=self.root / "storage-commit-receipts.json",
+                ledger_path=self.ledger_path,
+            )
+
     def test_complete_g3_evidence_reconciles_full_2649_target_ledger(self):
         verified = self.verify()
         self.assertEqual(verified, [

@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.experiment_registry import (
+    ExperimentRegistry, ExperimentRegistryError, lot055_preregistration_projection,
+)
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 
@@ -307,7 +309,10 @@ def _verify_g3_evidence_bundle(
         "holdout_accessed",
     }, "preregistration fields invalid")
     require(
-        prereg["schema"] == "lottery.g3-preregistration/v1"
+        prereg["schema"] in (
+            "lottery.g3-preregistration/v1",
+            "lottery.g3-preregistration/v2",
+        )
         and prereg["protocol_id"] == "LOT-055-v1"
         and prereg["experiment_class"] == "confirmatory"
         and prereg["outcomes_observed_at_registration"] is False
@@ -322,6 +327,11 @@ def _verify_g3_evidence_bundle(
         and SHA256.fullmatch(prereg["target_manifest_sha256"]),
         "experiment or frozen snapshot identity invalid",
     )
+    if prereg["schema"] == "lottery.g3-preregistration/v2":
+        require(
+            prereg["experiment_id"] == registry_binding["registry_experiment_id"],
+            "LOT-055 v2 experiment identity must equal the content-addressed LOT-064 registry ID",
+        )
     model_ids = prereg["model_ids"]
     require(
         isinstance(model_ids, dict) and model_ids == {
@@ -576,6 +586,19 @@ def _verify_g3_evidence_bundle(
     )
     registration = experiment["registration"]
     registered_spec = registration.get("spec")
+    if prereg["schema"] == "lottery.g3-preregistration/v2":
+        try:
+            derived_preregistration = lot055_preregistration_projection(
+                registered_spec, registry_binding["registry_experiment_id"]
+            )
+        except (ExperimentRegistryError, TypeError, ValueError) as exc:
+            raise ReceiptVerificationError(
+                "G3: LOT-055 v2 projection cannot be derived from immutable LOT-064 spec"
+            ) from exc
+        require(
+            derived_preregistration == prereg,
+            "LOT-055 v2 projection differs from the immutable LOT-064 nested protocol",
+        )
     attempt = experiment["attempts"].get(registry_binding["attempt_id"])
     require(
         registration.get("schema") == "lottery.experiment-registration/v1"
@@ -696,12 +719,20 @@ def _verify_g3_evidence_bundle(
         and (expected_snapshot_digest is None or expected_snapshot_digest == prereg["snapshot_sha256"]),
         "run manifest is missing, non-confirmatory, tampered, or inconsistent with the frozen release/protocol",
     )
-    require(
-        isinstance(run_manifest.get("experiment_id"), str)
-        and hashlib.sha256(run_manifest["experiment_id"].encode("utf-8")).hexdigest()
-            == prereg["experiment_id"],
-        "preregistration experiment identity does not bind the run manifest",
-    )
+    if prereg["schema"] == "lottery.g3-preregistration/v1":
+        require(
+            isinstance(run_manifest.get("experiment_id"), str)
+            and hashlib.sha256(run_manifest["experiment_id"].encode("utf-8")).hexdigest()
+                == prereg["experiment_id"],
+            "preregistration experiment identity does not bind the run manifest",
+        )
+    else:
+        require(
+            run_manifest.get("experiment_id") == prereg["experiment_id"]
+            and run_manifest.get("experiment_binding", {}).get("experiment_id")
+                == prereg["experiment_id"],
+            "LOT-055 v2 preregistration does not bind the run manifest's LOT-064 experiment ID",
+        )
     provenance_declaration = run_manifest.get("output_files", {}).get(
         "model-artifact-provenance.jsonl"
     )

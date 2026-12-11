@@ -21,6 +21,8 @@ from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactVali
 
 
 EXPERIMENT_SCHEMA = "lottery.experiment-preregistration/v1"
+EXPERIMENT_SCHEMA_V2 = "lottery.experiment-preregistration/v2"
+LOT055_PROTOCOL_SCHEMA = "lottery.lot055-confirmatory-protocol/v1"
 EVENT_SCHEMA = "lottery.experiment-event/v1"
 CONFIRMATORY_BOOTSTRAP_REPLICATES = 1000
 CONFIRMATORY_BLOCK_LENGTH = 50
@@ -87,8 +89,125 @@ def _read_canonical(path: Path) -> dict[str, Any]:
     return value
 
 
-def _validate_spec(spec: dict[str, Any]) -> None:
+def _validate_lot055_protocol(spec: dict[str, Any]) -> None:
+    protocol = spec.get("lot055_protocol")
     required = {
+        "schema", "protocol_id", "snapshot_sha256", "target_manifest_sha256",
+        "model_ids", "bootstrap_replicates", "block_length", "bootstrap_seed",
+        "bootstrap_seeds_by_zone", "bootstrap_seeds_by_zone_and_comparison",
+        "multiplicity_family", "alpha", "calibration_method",
+        "calibration_tolerance", "holdout_accessed",
+        "outcomes_observed_at_registration",
+    }
+    if not isinstance(protocol, dict) or set(protocol) != required:
+        raise ExperimentRegistryError("LOT-055 protocol contract fields do not match the closed schema")
+    if (protocol["schema"] != LOT055_PROTOCOL_SCHEMA
+            or protocol["protocol_id"] != "LOT-055-v1"):
+        raise ExperimentRegistryError("unsupported LOT-055 confirmatory protocol revision")
+    for field in ("snapshot_sha256", "target_manifest_sha256"):
+        if not _is_sha(protocol[field]):
+            raise ExperimentRegistryError(f"LOT-055 {field} must be a lowercase SHA-256")
+    if protocol["snapshot_sha256"] != spec["training_snapshot_sha256"]:
+        raise ExperimentRegistryError("LOT-055 snapshot identity differs from the registry training snapshot")
+    if protocol["target_manifest_sha256"] != spec["target_manifest_sha256"]:
+        raise ExperimentRegistryError("LOT-055 target manifest differs from the registry target manifest")
+    model_ids = protocol["model_ids"]
+    expected_models = {
+        "candidate": "exponential_family",
+        "uniform": "uniform",
+        "expanding": "expanding",
+        "ewma": "ewma",
+    }
+    if model_ids != expected_models:
+        raise ExperimentRegistryError("LOT-055 candidate/comparator model identities are not the frozen set")
+    if (type(protocol["bootstrap_replicates"]) is not int
+            or protocol["bootstrap_replicates"] != CONFIRMATORY_BOOTSTRAP_REPLICATES
+            or protocol["bootstrap_replicates"] != spec["bootstrap_replicates"]
+            or type(protocol["block_length"]) is not int
+            or protocol["block_length"] != CONFIRMATORY_BLOCK_LENGTH
+            or protocol["block_length"] != spec["block_length"]
+            or type(protocol["bootstrap_seed"]) is not int
+            or protocol["bootstrap_seed"] < 0):
+        raise ExperimentRegistryError("LOT-055 bootstrap counts, block length, or seed are invalid")
+    seed = protocol["bootstrap_seed"]
+    expected_zone_seeds = {"front": seed, "back": seed + 1}
+    expected_comparison_seeds = {
+        "front": {"uniform": seed, "expanding": seed + 1, "ewma": seed + 2},
+        "back": {"uniform": seed + 1, "expanding": seed + 2, "ewma": seed + 3},
+    }
+    zone_seeds = protocol["bootstrap_seeds_by_zone"]
+    comparison_seeds = protocol["bootstrap_seeds_by_zone_and_comparison"]
+    if (not isinstance(zone_seeds, dict)
+            or any(type(value) is not int for value in zone_seeds.values())
+            or not isinstance(comparison_seeds, dict)
+            or any(
+                not isinstance(values, dict)
+                or any(type(value) is not int for value in values.values())
+                for values in comparison_seeds.values()
+            )
+            or zone_seeds != expected_zone_seeds
+            or comparison_seeds != expected_comparison_seeds):
+        raise ExperimentRegistryError("LOT-055 per-zone/per-comparison bootstrap seeds are not frozen")
+    if (not isinstance(protocol["multiplicity_family"], list)
+            or protocol["multiplicity_family"] != [
+                "candidate_vs_uniform:front", "candidate_vs_uniform:back"
+            ]
+            or protocol["multiplicity_family"] != spec["multiplicity_family"]):
+        raise ExperimentRegistryError("LOT-055 multiplicity family differs from the registry contract")
+    alpha = protocol["alpha"]
+    tolerance = protocol["calibration_tolerance"]
+    if (type(alpha) not in (int, float) or alpha != 0.05
+            or protocol["calibration_method"] != "marginal-inclusion-ece-10-bin-v1"
+            or type(tolerance) not in (int, float)
+            or not 0 < tolerance <= 0.05):
+        raise ExperimentRegistryError("LOT-055 alpha or calibration contract is invalid")
+    if (protocol["holdout_accessed"] is not False
+            or protocol["outcomes_observed_at_registration"] is not False
+            or spec["experiment_class"] != "confirmatory"
+            or spec["outcomes_observed"] is not False
+            or spec["holdout_accessed"] is not False):
+        raise ExperimentRegistryError("LOT-055 confirmatory protocol must be pre-outcome and holdout-blind")
+    if spec["seed_commitment_sha256"] != _sha(canonicalize(expected_comparison_seeds)):
+        raise ExperimentRegistryError("registry seed commitment does not bind the exact LOT-055 seed map")
+
+
+def lot055_preregistration_projection(
+    spec: dict[str, Any], experiment_id: str,
+) -> dict[str, Any]:
+    """Derive the immutable LOT-055 preregistration projection from LOT-064 v2."""
+    _validate_spec(spec)
+    if spec["schema"] != EXPERIMENT_SCHEMA_V2:
+        raise ExperimentRegistryError("LOT-055 projection requires a v2 LOT-064 registration")
+    if not _is_sha(experiment_id) or experiment_id != _sha(canonicalize(spec)):
+        raise ExperimentRegistryError("LOT-055 projection experiment ID does not bind the full registry spec")
+    protocol = spec["lot055_protocol"]
+    return {
+        "schema": "lottery.g3-preregistration/v2",
+        "protocol_id": protocol["protocol_id"],
+        "experiment_id": experiment_id,
+        "experiment_class": spec["experiment_class"],
+        "outcomes_observed_at_registration": protocol["outcomes_observed_at_registration"],
+        "snapshot_sha256": protocol["snapshot_sha256"],
+        "target_manifest_sha256": protocol["target_manifest_sha256"],
+        "model_ids": dict(protocol["model_ids"]),
+        "bootstrap_replicates": protocol["bootstrap_replicates"],
+        "block_length": protocol["block_length"],
+        "bootstrap_seed": protocol["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": dict(protocol["bootstrap_seeds_by_zone"]),
+        "bootstrap_seeds_by_zone_and_comparison": {
+            zone: dict(values)
+            for zone, values in protocol["bootstrap_seeds_by_zone_and_comparison"].items()
+        },
+        "multiplicity_family": list(protocol["multiplicity_family"]),
+        "alpha": protocol["alpha"],
+        "calibration_method": protocol["calibration_method"],
+        "calibration_tolerance": protocol["calibration_tolerance"],
+        "holdout_accessed": protocol["holdout_accessed"],
+    }
+
+
+def _validate_spec(spec: dict[str, Any]) -> None:
+    base_required = {
         "schema", "experiment_name", "experiment_class", "parent_experiment_id",
         "hypothesis", "model_family", "population_key", "zone",
         "training_snapshot_sha256", "training_cutoff_draw_id",
@@ -98,9 +217,16 @@ def _validate_spec(spec: dict[str, Any]) -> None:
         "seed_commitment_sha256", "holdout_accessed", "outcomes_observed",
         "population_claim", "population_evidence_sha256",
     }
-    if not isinstance(spec, dict) or set(spec) != required:
+    if not isinstance(spec, dict):
+        raise ExperimentRegistryError("experiment specification must be an object")
+    schema = spec.get("schema")
+    required = (
+        base_required | {"lot055_protocol"}
+        if schema == EXPERIMENT_SCHEMA_V2 else base_required
+    )
+    if set(spec) != required:
         raise ExperimentRegistryError("experiment specification fields do not match the closed preregistration schema")
-    if spec["schema"] != EXPERIMENT_SCHEMA:
+    if schema not in (EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2):
         raise ExperimentRegistryError("unsupported experiment preregistration schema")
     for field in ("experiment_name", "hypothesis", "model_family", "population_key", "primary_metric"):
         if not isinstance(spec[field], str) or not spec[field].strip():
@@ -158,6 +284,9 @@ def _validate_spec(spec: dict[str, Any]) -> None:
     parent = spec["parent_experiment_id"]
     if parent is not None and not _is_sha(parent):
         raise ExperimentRegistryError("parent_experiment_id must be null or a content-addressed experiment ID")
+    if schema == EXPERIMENT_SCHEMA_V2:
+        _validate_lot055_protocol(spec)
+
 
 
 class ExperimentRegistry:
