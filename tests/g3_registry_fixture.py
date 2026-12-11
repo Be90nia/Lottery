@@ -59,7 +59,7 @@ def bind_g3_fixture(
 
     config = {"fixture": "g3-readiness-contract"}
     spec = {
-        "schema": "lottery.experiment/v1",
+        "schema": "lottery.experiment-preregistration/v1",
         "experiment_name": "g3-readiness-fixture",
         "experiment_class": "confirmatory",
         "parent_experiment_id": None,
