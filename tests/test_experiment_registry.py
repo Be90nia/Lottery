@@ -737,7 +737,7 @@ class ExperimentRegistryTests(unittest.TestCase):
         )
         snapshot = self.registry.verification_snapshot()
         attempt = snapshot["experiments"][registered["experiment_id"]]["attempts"]["terminal-identity"]
-        self.assertEqual(attempt["started_event_id"], started["start_event_id"])
+        self.assertEqual(attempt["started_event_id"], started["started_event_id"])
         self.assertEqual(attempt["finished_event_id"], finished["finished_event_id"])
         self.assertEqual(attempt["finished_event_hash"], finished["finished_event_hash"])
         self.assertEqual(attempt["event_count_at_terminal"], snapshot["event_count"])
