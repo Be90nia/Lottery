@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from lottery.subset_model.artifact import canonicalize
+from g3_registry_fixture import bind_g3_fixture
 from lottery.readiness_receipts import ReceiptVerificationError, _verify_g3_evidence_bundle
 
 
@@ -301,6 +302,17 @@ class G3SemanticEvidenceTests(unittest.TestCase):
                 for zone, population_size, selection_size in (("front", 35, 5), ("back", 12, 2))
             },
         }
+        self.run_manifest_raw, registry_binding = bind_g3_fixture(
+            self.root,
+            preregistration=self.prereg,
+            run_manifest=self.run_manifest,
+            run_manifest_path=self.run_manifest_path,
+            ledger_raw=self.ledger_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            ledger_path=self.ledger_path,
+            model_artifacts_path=self.model_artifacts_path,
+        )
+        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
         self.raw = {
             "preregistration": canonicalize(self.prereg),
             "chronological_targets": canonicalize(self.chronology),
@@ -308,6 +320,7 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             "baseline_comparison": canonicalize(self.baseline),
             "multiplicity_control": canonicalize(self.multiplicity),
             "calibration": canonicalize(self.calibration),
+            "registry_execution_binding": canonicalize(registry_binding),
         }
 
     def _refresh_ledger_and_manifest_bindings(self):
