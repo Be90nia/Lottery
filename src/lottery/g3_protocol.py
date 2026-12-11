@@ -73,7 +73,11 @@ def project_registered_lot055_preregistration(
     registry_root: str,
     experiment_id: str,
 ) -> dict[str, Any]:
-    """Project only a replay-verified, approval-bearing LOT-064 v2 registration."""
+    """Project a replay-verified, approval-bearing LOT-064 v2 registration.
+
+    Registry replay verifies approval receipt integrity and binding. It does not
+    authenticate the approver; that remains the injected protected-verifier boundary.
+    """
     if not isinstance(experiment_id, str) or re.fullmatch(r"[0-9a-f]{64}", experiment_id) is None:
         raise G3ProtocolError("registry experiment ID must be a lowercase SHA-256")
     registry = ExperimentRegistry(registry_root)
@@ -92,7 +96,7 @@ def project_registered_lot055_preregistration(
         or not isinstance(registration.get("approval_sha256"), str)
         or re.fullmatch(r"[0-9a-f]{64}", registration["approval_sha256"]) is None
     ):
-        raise G3ProtocolError("LOT-064 v2 registration lacks its content-addressed protected approval")
+        raise G3ProtocolError("LOT-064 v2 registration lacks its content-addressed approval receipt")
     projection = project_lot055_preregistration(registration.get("spec"))
     if projection["experiment_id"] != experiment_id:
         raise G3ProtocolError("LOT-055 projection identity differs from the replayed registry registration")
