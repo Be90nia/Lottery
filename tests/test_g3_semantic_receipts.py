@@ -5,6 +5,7 @@ import json
 import math
 import tempfile
 import unittest
+import shutil
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -324,17 +325,31 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         }
 
     def _refresh_ledger_and_manifest_bindings(self):
-        self.denominator["ledger"]["sha256"] = hashlib.sha256(self.ledger_path.read_bytes()).hexdigest()
+        ledger_raw = self.ledger_path.read_bytes()
+        self.denominator["ledger"]["sha256"] = hashlib.sha256(ledger_raw).hexdigest()
         self.run_manifest["output_files"]["target-score-ledger.jsonl"] = {
-            "sha256": hashlib.sha256(self.ledger_path.read_bytes()).hexdigest(),
-            "bytes": len(self.ledger_path.read_bytes()),
+            "sha256": hashlib.sha256(ledger_raw).hexdigest(),
+            "bytes": len(ledger_raw),
         }
-        body = {key: value for key, value in self.run_manifest.items() if key != "manifest_sha256"}
-        self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
-        self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
-        self.run_manifest_path.write_bytes(self.run_manifest_raw)
+        # Rebuild the synthetic registry/store around the mutated bytes so the
+        # test reaches the intended semantic assertion rather than failing on
+        # stale receipt digests.
+        shutil.rmtree(self.root / "experiment-registry", ignore_errors=True)
+        shutil.rmtree(self.root / "durable-store", ignore_errors=True)
+        self.run_manifest.pop("manifest_sha256", None)
+        self.run_manifest_raw, registry_binding = bind_g3_fixture(
+            self.root,
+            preregistration=self.prereg,
+            run_manifest=self.run_manifest,
+            run_manifest_path=self.run_manifest_path,
+            ledger_raw=ledger_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            ledger_path=self.ledger_path,
+            model_artifacts_path=self.model_artifacts_path,
+        )
         self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
         self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self.raw["registry_execution_binding"] = canonicalize(registry_binding)
 
     def verify(self):
         release_manifest = {
