@@ -75,15 +75,15 @@ def _execution_binding_expectations(
     if (config.get("target_manifest_sha256") is not None
             and config.get("target_manifest_sha256") != spec.get("target_manifest_sha256")):
         raise ExperimentRegistryError("trial target manifest digest differs from experiment registration")
-    expected["__expected_target_draw_ids"] = spec["target_draw_ids"]
+    expected["_expected_target_draw_ids"] = spec["target_draw_ids"]
     if isinstance(config.get("zones"), list) and isinstance(config.get("model_order"), list):
-        expected["__expected_model_pairs"] = [
+        expected["_expected_model_pairs"] = [
             (zone, model_name)
             for zone in config["zones"]
             for model_name in config["model_order"]
         ]
     if isinstance(config.get("target_manifest_sha256"), str):
-        expected["__expected_target_manifest_sha256"] = config["target_manifest_sha256"]
+        expected["_expected_target_manifest_sha256"] = config["target_manifest_sha256"]
     expected["approval_disposition"] = config.get(
         "approval_disposition",
         "not_required_exploratory" if spec["experiment_class"] == "exploratory"
