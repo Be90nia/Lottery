@@ -1268,10 +1268,13 @@ class ExperimentRegistry:
                     continue
                 if field in row and row.get(field) != expected_value:
                     raise ExperimentRegistryError(f"LOT-065 target ledger binding mismatch: {field}")
-            for field in (
+            required_target_binding_fields = [
                 "experiment_id", "trial_id", "registry_attempt_id", "execution_id",
                 "approval_sha256", "approval_required", "approval_disposition",
-            ):
+            ]
+            if expected_binding_schema == "lottery.experiment-run-binding/v2":
+                required_target_binding_fields.append("lot055_protocol_sha256")
+            for field in required_target_binding_fields:
                 if row.get(field) != expected_binding[field]:
                     raise ExperimentRegistryError(f"LOT-065 target ledger is missing or mismatches binding field: {field}")
             if (row.get("training_dates_strictly_before_target") is not True
@@ -1363,6 +1366,8 @@ class ExperimentRegistry:
                 "experiment_class": expected_binding["experiment_class"],
                 "evaluation_run_id": manifest.get("run_id"),
             }
+            if expected_binding_schema == "lottery.experiment-run-binding/v2":
+                provenance_expectations["lot055_protocol_sha256"] = expected_binding["lot055_protocol_sha256"]
             for field in (
                 "legacy_parent_issue_url", "legacy_child_registration_comment_url",
                 "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
