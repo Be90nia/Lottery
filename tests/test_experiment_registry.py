@@ -703,7 +703,6 @@ class ExperimentRegistryTests(unittest.TestCase):
 
     def test_lot055_protocol_v2_is_closed_and_content_addressed(self):
         spec = g3_v2_spec()
-        _validate = self.registry.register_experiment
         registered = self.register_confirmatory(spec)
         expected_id = hashlib.sha256(canonicalize(spec)).hexdigest()
         self.assertEqual(registered["experiment_id"], expected_id)
@@ -721,6 +720,7 @@ class ExperimentRegistryTests(unittest.TestCase):
 
     def test_lot055_protocol_v2_rejects_unbound_or_mutated_protocol_fields(self):
         mutations = (
+            ("protocol_id", lambda s: s["lot055_protocol"].update(protocol_id="LOT-055-v2")),
             ("snapshot", lambda s: s["lot055_protocol"].update(snapshot_sha256=digest("other"))),
             ("target", lambda s: s["lot055_protocol"].update(target_manifest_sha256=digest("other"))),
             ("model_ids", lambda s: s["lot055_protocol"]["model_ids"].update(candidate="other")),
@@ -730,6 +730,7 @@ class ExperimentRegistryTests(unittest.TestCase):
             ("zone_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone"].update(front=1)),
             ("comparison_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"]["front"].update(ewma=1)),
             ("multiplicity", lambda s: s["lot055_protocol"]["multiplicity_family"].append("unregistered")),
+            ("root_multiplicity", lambda s: s.update(multiplicity_family=["different-family"])),
             ("alpha", lambda s: s["lot055_protocol"].update(alpha=0.10)),
             ("calibration_method", lambda s: s["lot055_protocol"].update(calibration_method="posthoc")),
             ("calibration_tolerance", lambda s: s["lot055_protocol"].update(calibration_tolerance=0.10)),
