@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.experiment_registry import (
+    ExperimentRegistry, ExperimentRegistryError, lot055_preregistration_projection,
+)
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 
@@ -584,6 +586,19 @@ def _verify_g3_evidence_bundle(
     )
     registration = experiment["registration"]
     registered_spec = registration.get("spec")
+    if prereg["schema"] == "lottery.g3-preregistration/v2":
+        try:
+            derived_preregistration = lot055_preregistration_projection(
+                registered_spec, registry_binding["registry_experiment_id"]
+            )
+        except (ExperimentRegistryError, TypeError, ValueError) as exc:
+            raise ReceiptVerificationError(
+                "G3: LOT-055 v2 projection cannot be derived from immutable LOT-064 spec"
+            ) from exc
+        require(
+            derived_preregistration == prereg,
+            "LOT-055 v2 projection differs from the immutable LOT-064 nested protocol",
+        )
     attempt = experiment["attempts"].get(registry_binding["attempt_id"])
     require(
         registration.get("schema") == "lottery.experiment-registration/v1"
