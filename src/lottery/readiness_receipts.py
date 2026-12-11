@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.execution_context import ExecutionContextError, validate_execution_context
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 
@@ -610,6 +611,18 @@ def _verify_g3_evidence_bundle(
             == registry_binding["storage_commit_receipts_sha256"],
         "independent LOT-064 registration/attempt replay does not bind G3 evidence",
     )
+    try:
+        validate_execution_context(
+            run_manifest["experiment_binding"]["execution_context"],
+            expected_repository="Be90nia/Lottery",
+            expected_repository_id="1461523125",
+            expected_workflow_path=".github/workflows/subset-research.yml",
+        )
+    except (ExecutionContextError, KeyError, TypeError, ValueError) as exc:
+        raise ReceiptVerificationError(
+            "G3: registered execution context is not from the trusted workflow allowlist"
+        ) from exc
+
     try:
         object_store = FileSystemObjectStore(root / "durable-store")
         expected_outputs = {
