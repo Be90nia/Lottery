@@ -124,7 +124,11 @@ def _build_g3_fixture(root: Path) -> dict[str, bytes]:
     ledger_raw = b"".join(canonicalize(row) + b"\n" for row in rows)
     ledger_path.write_bytes(ledger_raw)
     model_artifacts_path = root / "G3-model-artifacts.jsonl"
-    model_artifacts_raw = b"{}\n" * 15894
+    artifact_ids = [row["artifact_id"] for row in rows if row["artifact_id"] is not None]
+    model_artifacts_raw = b"".join(
+        canonicalize({"artifact_id": artifact_id}) + b"\n"
+        for artifact_id in artifact_ids
+    )
     model_artifacts_path.write_bytes(model_artifacts_raw)
     run_manifest_path = root / "G3-run-manifest.json"
     run_manifest = {
