@@ -147,6 +147,7 @@ def bind_g3_fixture(
         projection = lot055_preregistration_projection(spec, experiment_id)
         preregistration.clear()
         preregistration.update(projection)
+        run_manifest["experiment_id"] = experiment_id
     context = _execution_context()
     attempt_id = "g3-fixture-attempt-1"
     started = registry.start_trial(
