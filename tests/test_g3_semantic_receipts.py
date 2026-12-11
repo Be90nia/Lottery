@@ -133,7 +133,15 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.ledger_raw = b"".join(canonicalize(row) + b"\n" for row in rows)
         self.ledger_path.write_bytes(self.ledger_raw)
         self.model_artifacts_path = self.root / "g3-model-artifacts.jsonl"
-        self.model_artifacts_raw = b"{}\n" * (2649 * 2 * 3)
+        artifact_ids = [
+            json.loads(line)["artifact_id"]
+            for line in self.ledger_raw.splitlines()
+            if json.loads(line)["artifact_id"] is not None
+        ]
+        self.model_artifacts_raw = b"".join(
+            canonicalize({"artifact_id": artifact_id}) + b"\n"
+            for artifact_id in artifact_ids
+        )
         self.model_artifacts_path.write_bytes(self.model_artifacts_raw)
         self.run_manifest_path = self.root / "g3-run-manifest.json"
         self.run_manifest = {
