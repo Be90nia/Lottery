@@ -5,11 +5,15 @@ import json
 import math
 import tempfile
 import unittest
+import shutil
+from unittest.mock import patch
 from datetime import date, timedelta
 from pathlib import Path
 
 from lottery.subset_model.artifact import canonicalize
+from g3_registry_fixture import bind_g3_fixture
 from lottery.readiness_receipts import ReceiptVerificationError, _verify_g3_evidence_bundle
+from lottery.experiment_registry import ExperimentRegistry
 
 
 class G3SemanticEvidenceTests(unittest.TestCase):
@@ -131,7 +135,15 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.ledger_raw = b"".join(canonicalize(row) + b"\n" for row in rows)
         self.ledger_path.write_bytes(self.ledger_raw)
         self.model_artifacts_path = self.root / "g3-model-artifacts.jsonl"
-        self.model_artifacts_raw = b"{}\n" * (2649 * 2 * 3)
+        artifact_ids = [
+            json.loads(line)["artifact_id"]
+            for line in self.ledger_raw.splitlines()
+            if json.loads(line)["artifact_id"] is not None
+        ]
+        self.model_artifacts_raw = b"".join(
+            canonicalize({"artifact_id": artifact_id}) + b"\n"
+            for artifact_id in artifact_ids
+        )
         self.model_artifacts_path.write_bytes(self.model_artifacts_raw)
         self.run_manifest_path = self.root / "g3-run-manifest.json"
         self.run_manifest = {
@@ -301,6 +313,17 @@ class G3SemanticEvidenceTests(unittest.TestCase):
                 for zone, population_size, selection_size in (("front", 35, 5), ("back", 12, 2))
             },
         }
+        self.run_manifest_raw, registry_binding = bind_g3_fixture(
+            self.root,
+            preregistration=self.prereg,
+            run_manifest=self.run_manifest,
+            run_manifest_path=self.run_manifest_path,
+            ledger_raw=self.ledger_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            ledger_path=self.ledger_path,
+            model_artifacts_path=self.model_artifacts_path,
+        )
+        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
         self.raw = {
             "preregistration": canonicalize(self.prereg),
             "chronological_targets": canonicalize(self.chronology),
@@ -308,20 +331,38 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             "baseline_comparison": canonicalize(self.baseline),
             "multiplicity_control": canonicalize(self.multiplicity),
             "calibration": canonicalize(self.calibration),
+            "registry_execution_binding": canonicalize(registry_binding),
         }
 
-    def _refresh_ledger_and_manifest_bindings(self):
-        self.denominator["ledger"]["sha256"] = hashlib.sha256(self.ledger_path.read_bytes()).hexdigest()
-        self.run_manifest["output_files"]["target-score-ledger.jsonl"] = {
-            "sha256": hashlib.sha256(self.ledger_path.read_bytes()).hexdigest(),
-            "bytes": len(self.ledger_path.read_bytes()),
-        }
-        body = {key: value for key, value in self.run_manifest.items() if key != "manifest_sha256"}
-        self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
-        self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
-        self.run_manifest_path.write_bytes(self.run_manifest_raw)
+    def _rebind_run_manifest(self):
+        ledger_raw = self.ledger_path.read_bytes()
+        # Rebuild the synthetic registry/store around the current manifest
+        # bytes so each negative test reaches its intended semantic assertion.
+        shutil.rmtree(self.root / "experiment-registry", ignore_errors=True)
+        shutil.rmtree(self.root / "durable-store", ignore_errors=True)
+        self.run_manifest.pop("manifest_sha256", None)
+        self.run_manifest_raw, registry_binding = bind_g3_fixture(
+            self.root,
+            preregistration=self.prereg,
+            run_manifest=self.run_manifest,
+            run_manifest_path=self.run_manifest_path,
+            ledger_raw=ledger_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            ledger_path=self.ledger_path,
+            model_artifacts_path=self.model_artifacts_path,
+        )
         self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
         self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self.raw["registry_execution_binding"] = canonicalize(registry_binding)
+
+    def _refresh_ledger_and_manifest_bindings(self):
+        ledger_raw = self.ledger_path.read_bytes()
+        self.denominator["ledger"]["sha256"] = hashlib.sha256(ledger_raw).hexdigest()
+        self.run_manifest["output_files"]["target-score-ledger.jsonl"] = {
+            "sha256": hashlib.sha256(ledger_raw).hexdigest(),
+            "bytes": len(ledger_raw),
+        }
+        self._rebind_run_manifest()
 
     def verify(self):
         release_manifest = {
@@ -348,6 +389,104 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.assertEqual(verified, [
             {"path": self.ledger_path.name, "sha256": hashlib.sha256(self.ledger_raw).hexdigest()},
         ])
+
+    def test_final_verifier_replays_and_rejects_tampered_registry_chain(self):
+        events_path = self.root / "experiment-registry" / "events.jsonl"
+        raw = events_path.read_bytes()
+        self.assertIn(b"trial_started", raw)
+        events_path.write_bytes(raw.replace(b"trial_started", b"trial_corrupted", 1))
+        with self.assertRaisesRegex(
+            ReceiptVerificationError,
+            "independent LOT-064 registry replay failed",
+        ):
+            self.verify()
+
+    def test_final_verifier_binds_registry_execution_context_to_run_manifest(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+
+        def altered_snapshot(registry):
+            snapshot = original(registry)
+            experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+            attempt = experiment["attempts"][binding["attempt_id"]]
+            attempt["execution_context"] = {
+                **attempt["execution_context"],
+                "run_id": "45139999999",
+            }
+            return snapshot
+
+        with patch(
+            "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+            new=altered_snapshot,
+        ):
+            with self.assertRaisesRegex(
+                ReceiptVerificationError,
+                "independent LOT-064 registration/attempt replay",
+            ):
+                self.verify()
+
+    def test_exploratory_registry_spec_cannot_be_promoted_by_confirmatory_prereg(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+
+        def altered_snapshot(registry):
+            snapshot = original(registry)
+            experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+            experiment["registration"]["spec"]["experiment_class"] = "exploratory"
+            return snapshot
+
+        with patch(
+            "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+            new=altered_snapshot,
+        ):
+            with self.assertRaisesRegex(
+                ReceiptVerificationError,
+                "independent LOT-064 registration/attempt replay",
+            ):
+                self.verify()
+
+    def test_registry_spec_protocol_fields_must_match_lot055_preregistration(self):
+        binding = json.loads(self.raw["registry_execution_binding"])
+        original = ExperimentRegistry.verification_snapshot
+        mutations = (
+            ("outcomes_observed", True),
+            ("holdout_accessed", True),
+            ("training_snapshot_sha256", "0" * 64),
+            ("target_manifest_sha256", "1" * 64),
+            ("multiplicity_family", ["unregistered-hypothesis"]),
+            ("bootstrap_replicates", 999),
+            ("block_length", 49),
+        )
+
+        for field, value in mutations:
+            with self.subTest(field=field):
+                def altered_snapshot(registry, field=field, value=value):
+                    snapshot = original(registry)
+                    experiment = snapshot["experiments"][binding["registry_experiment_id"]]
+                    experiment["registration"]["spec"][field] = value
+                    return snapshot
+
+                with patch(
+                    "lottery.readiness_receipts.ExperimentRegistry.verification_snapshot",
+                    new=altered_snapshot,
+                ):
+                    with self.assertRaisesRegex(
+                        ReceiptVerificationError,
+                        "independent LOT-064 registration/attempt replay",
+                    ):
+                        self.verify()
+
+    def test_final_verifier_reads_back_each_durable_object(self):
+        object_paths = list(
+            (self.root / "durable-store" / "objects" / "sha256").glob("*/*.bin")
+        )
+        self.assertEqual(len(object_paths), 4)
+        object_paths[0].unlink()
+        with self.assertRaisesRegex(
+            ReceiptVerificationError,
+            "independent LOT-065 durable object read-back failed",
+        ):
+            self.verify()
 
     def test_self_consistent_but_fabricated_target_date_is_rejected(self):
         chronology = json.loads(self.raw["chronological_targets"])
@@ -455,8 +594,7 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
         self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
         self.run_manifest_path.write_bytes(self.run_manifest_raw)
-        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
-        self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self._rebind_run_manifest()
         with self.assertRaisesRegex(ReceiptVerificationError, "run manifest is missing, non-confirmatory"):
             self.verify()
 
@@ -466,8 +604,7 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
         self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
         self.run_manifest_path.write_bytes(self.run_manifest_raw)
-        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
-        self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self._rebind_run_manifest()
         with self.assertRaisesRegex(ReceiptVerificationError, "run manifest is missing, non-confirmatory"):
             self.verify()
 

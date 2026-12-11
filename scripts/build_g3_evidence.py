@@ -228,8 +228,7 @@ def _verify_registry_binding(
 
     try:
         registry = ExperimentRegistry(registry_root)
-        snapshot = registry.snapshot()
-        events = registry._read_events()
+        snapshot = registry.verification_snapshot()
     except (ExperimentRegistryError, OSError, ValueError) as exc:
         raise G3EvidenceBuildError("LOT-064 registry snapshot or event chain is invalid") from exc
     experiment = snapshot["experiments"].get(experiment_id)
@@ -263,7 +262,7 @@ def _verify_registry_binding(
         raise G3EvidenceBuildError("registry run receipt is not canonical JSON")
     run_manifest_sha256 = _sha256(run_manifest_raw)
     model_artifacts_sha256 = _sha256(model_artifacts_raw)
-    event_head = events[-1]["event_hash"] if events else None
+    event_head = snapshot["event_chain_head_sha256"]
     if (receipt.get("schema") != "lottery.experiment-run-receipt/v1"
             or receipt.get("experiment_id") != experiment_id
             or receipt.get("spec_sha256") != binding["spec_sha256"]

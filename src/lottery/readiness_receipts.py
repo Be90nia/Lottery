@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lottery.experiment_registry import ExperimentRegistry, ExperimentRegistryError
+from lottery.execution_context import ExecutionContextError, validate_execution_context
 from lottery.storage import FileSystemObjectStore, StorageError
 from lottery.subset_model.artifact import canonicalize
 
@@ -554,6 +555,129 @@ def _verify_g3_evidence_bundle(
             == {"run_manifest.json", "target-score-ledger.jsonl", "model-artifacts.jsonl", "model-artifact-provenance.jsonl"},
         "LOT-065 storage receipt bundle does not match registry execution",
     )
+
+    # Re-resolve the evidence against the immutable registry and object store.
+    # The binding document is only a summary; it is not accepted as proof by itself.
+    try:
+        registry = ExperimentRegistry(root / "experiment-registry")
+        verified_registry = registry.verification_snapshot()
+        experiment = verified_registry["experiments"].get(
+            registry_binding["registry_experiment_id"]
+        )
+    except (ExperimentRegistryError, OSError, ValueError, TypeError) as exc:
+        raise ReceiptVerificationError(
+            "G3: independent LOT-064 registry replay failed"
+        ) from exc
+    require(
+        verified_registry["event_count"] == registry_binding["registry_event_count"]
+        and verified_registry["event_chain_head_sha256"]
+            == registry_binding["event_chain_head_sha256"]
+        and experiment is not None,
+        "independent LOT-064 registry identity/event-chain mismatch",
+    )
+    registration = experiment["registration"]
+    registered_spec = registration.get("spec")
+    attempt = experiment["attempts"].get(registry_binding["attempt_id"])
+    require(
+        registration.get("schema") == "lottery.experiment-registration/v1"
+        and registration.get("experiment_id") == registry_binding["registry_experiment_id"]
+        and registration.get("spec_sha256") == registry_binding["registry_experiment_id"]
+        and isinstance(registered_spec, dict)
+        and registered_spec.get("experiment_class") == "confirmatory"
+        and registered_spec.get("outcomes_observed") is False
+        and registered_spec.get("holdout_accessed") is False
+        and registered_spec.get("training_snapshot_sha256") == prereg["snapshot_sha256"]
+        and registered_spec.get("target_manifest_sha256") == prereg["target_manifest_sha256"]
+        and registered_spec.get("multiplicity_family") == prereg["multiplicity_family"]
+        and registered_spec.get("bootstrap_replicates") == prereg["bootstrap_replicates"]
+        and registered_spec.get("block_length") == prereg["block_length"]
+        and registration.get("approval_sha256") == registry_binding["approval_sha256"]
+        and attempt is not None
+        and attempt.get("status") == "succeeded"
+        and attempt.get("trial_id") == registry_binding["trial_id"]
+        and attempt.get("config_sha256") == registry_binding["trial_id"]
+        and attempt.get("execution_id") == registry_binding["execution_id"]
+        and attempt.get("approval_sha256") == registry_binding["approval_sha256"]
+        and isinstance(run_manifest.get("experiment_binding"), dict)
+        and run_manifest["experiment_binding"].get("schema")
+            == "lottery.experiment-run-binding/v1"
+        and run_manifest["experiment_binding"].get("experiment_id")
+            == registry_binding["registry_experiment_id"]
+        and run_manifest["experiment_binding"].get("trial_id")
+            == registry_binding["trial_id"]
+        and run_manifest["experiment_binding"].get("registry_attempt_id")
+            == registry_binding["attempt_id"]
+        and run_manifest["experiment_binding"].get("execution_id")
+            == registry_binding["execution_id"]
+        and run_manifest["experiment_binding"].get("approval_sha256")
+            == registry_binding["approval_sha256"]
+        and attempt.get("execution_context")
+            == run_manifest["experiment_binding"].get("execution_context")
+        and attempt.get("result_sha256") == hashlib.sha256(run_manifest_raw).hexdigest()
+        and attempt.get("artifact_sha256") == hashlib.sha256(model_artifacts_raw).hexdigest()
+        and attempt.get("storage_commit_receipts_sha256")
+            == registry_binding["storage_commit_receipts_sha256"],
+        "independent LOT-064 registration/attempt replay does not bind G3 evidence",
+    )
+    try:
+        validate_execution_context(
+            run_manifest["experiment_binding"]["execution_context"],
+            expected_repository="Be90nia/Lottery",
+            expected_repository_id="1461523125",
+            expected_workflow_path=".github/workflows/subset-research.yml",
+        )
+    except (ExecutionContextError, KeyError, TypeError, ValueError) as exc:
+        raise ReceiptVerificationError(
+            "G3: registered execution context is not from the trusted workflow allowlist"
+        ) from exc
+
+    try:
+        object_store = FileSystemObjectStore(root / "durable-store")
+        expected_outputs = {
+            "run_manifest.json": run_manifest_raw,
+            "target-score-ledger.jsonl": ledger_raw,
+            "model-artifacts.jsonl": model_artifacts_raw,
+            "model-artifact-provenance.jsonl": provenance_raw,
+        }
+        seen_commits: set[str] = set()
+        for item in storage_bundle["receipts"]:
+            filename = item.get("filename") if isinstance(item, dict) else None
+            require(
+                filename in expected_outputs and filename not in seen_commits,
+                "LOT-065 receipt inventory contains an unknown or duplicate output",
+            )
+            expected_bytes = expected_outputs[filename]
+            expected_digest = hashlib.sha256(expected_bytes).hexdigest()
+            expected_operation_id = hashlib.sha256(
+                f'{registry_binding["execution_id"]}:{filename}'.encode("utf-8")
+            ).hexdigest()
+            require(
+                item.get("operation_id") == expected_operation_id
+                and item.get("content_sha256") == expected_digest
+                and item.get("byte_length") == len(expected_bytes),
+                f"LOT-065 receipt does not bind exact {filename} bytes",
+            )
+            commit = object_store.verify_commit(
+                operation_id=expected_operation_id,
+                expected_content_sha256=expected_digest,
+            )
+            require(
+                hashlib.sha256(canonicalize(commit)).hexdigest()
+                    == item.get("commit_receipt_sha256")
+                and commit.get("byte_length") == len(expected_bytes),
+                f"LOT-065 commit/read-back receipt mismatch for {filename}",
+            )
+            seen_commits.add(filename)
+        require(
+            seen_commits == set(expected_outputs),
+            "LOT-065 durable commit inventory is incomplete",
+        )
+    except (StorageError, OSError, ValueError, TypeError) as exc:
+        if isinstance(exc, ReceiptVerificationError):
+            raise
+        raise ReceiptVerificationError(
+            "G3: independent LOT-065 durable object read-back failed"
+        ) from exc
     require(
         run_manifest.get("schema") == "lot-055-run-manifest-v1"
         and run_manifest.get("manifest_sha256") == expected_run_manifest_digest
@@ -598,6 +722,46 @@ def _verify_g3_evidence_bundle(
         and hashlib.sha256(run_manifest["experiment_id"].encode("utf-8")).hexdigest()
             == prereg["experiment_id"],
         "preregistration experiment identity does not bind the run manifest",
+    )
+    provenance_declaration = run_manifest.get("output_files", {}).get(
+        "model-artifact-provenance.jsonl"
+    )
+    require(
+        isinstance(provenance_declaration, dict)
+        and provenance_declaration.get("sha256") == hashlib.sha256(provenance_raw).hexdigest()
+        and provenance_declaration.get("bytes") == len(provenance_raw)
+        and type(run_manifest.get("model_artifact_provenance_count")) is int,
+        "model-artifact provenance inventory is not bound to exact manifest bytes",
+    )
+    artifact_ids: set[str] = set()
+    for line_number, line in enumerate(model_artifacts_raw.splitlines(), 1):
+        artifact = _strict_json(line, f"G3 model artifact line {line_number}")
+        artifact_id = artifact.get("artifact_id")
+        require(
+            isinstance(artifact_id, str) and artifact_id and artifact_id not in artifact_ids,
+            "model-artifact ledger contains a missing or duplicate artifact ID",
+        )
+        artifact_ids.add(artifact_id)
+    provenance_ids: set[str] = set()
+    for line_number, line in enumerate(provenance_raw.splitlines(), 1):
+        item = _strict_json(line, f"G3 model-artifact provenance line {line_number}")
+        artifact_id = item.get("artifact_id")
+        require(
+            item.get("schema") == "lottery.model-artifact-provenance/v1"
+            and item.get("experiment_id") == registry_binding["registry_experiment_id"]
+            and item.get("trial_id") == registry_binding["trial_id"]
+            and item.get("attempt_id") == registry_binding["attempt_id"]
+            and item.get("execution_id") == registry_binding["execution_id"]
+            and item.get("evaluation_run_id") == run_manifest.get("run_id")
+            and isinstance(artifact_id, str)
+            and artifact_id not in provenance_ids,
+            "model-artifact provenance contains a missing, duplicate, or cross-execution binding",
+        )
+        provenance_ids.add(artifact_id)
+    require(
+        artifact_ids == provenance_ids
+        and len(artifact_ids) == run_manifest["model_artifact_provenance_count"],
+        "model-artifact provenance does not cover the exact artifact inventory",
     )
     run_models = run_manifest.get("models")
     expected_model_families = {

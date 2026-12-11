@@ -257,8 +257,11 @@ class ExperimentRegistry:
             handle.flush()
             os.fsync(handle.fileno())
 
-    def _snapshot_unlocked(self) -> dict[str, Any]:
-        events = self._read_events()
+    def _snapshot_unlocked(
+        self, events: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        if events is None:
+            events = self._read_events()
         experiments: dict[str, dict[str, Any]] = {}
         for event in events:
             experiment_id = event.get("experiment_id")
@@ -359,6 +362,23 @@ class ExperimentRegistry:
     def snapshot(self) -> dict[str, Any]:
         with ledger_lock(self.events_path):
             return self._snapshot_unlocked()
+
+    def verification_snapshot(self) -> dict[str, Any]:
+        """Return one lock-consistent registry projection and event-chain identity.
+
+        The event list is read and hash-chain validated once while holding the
+        ledger lock. Both the projection and chain head are derived from that
+        same immutable read, so a concurrent append cannot split their identity.
+        """
+        with ledger_lock(self.events_path):
+            events = self._read_events()
+            projection = self._snapshot_unlocked(events)
+            return {
+                **projection,
+                "event_chain_head_sha256": (
+                    events[-1]["event_hash"] if events else "0" * 64
+                ),
+            }
 
     def register_experiment(
         self,

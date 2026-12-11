@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from lottery.subset_model.artifact import canonicalize
+from g3_registry_fixture import bind_g3_fixture
 from lottery.readiness_receipts import (
     FAULTS, GATE_REQUIRED_CHECKS, GATE_TYPES, ReceiptVerificationError, verify_receipt_set,
     verify_release_manifest_v2,
@@ -26,9 +27,25 @@ def _build_g3_fixture(root: Path) -> dict[str, bytes]:
     snapshot_path.write_bytes(snapshot_raw)
     if _G3_FIXTURE_CACHE is not None:
         ledger_path.write_bytes(_G3_FIXTURE_CACHE[1])
-        (root / "G3-run-manifest.json").write_bytes(_G3_FIXTURE_CACHE[2])
-        (root / "G3-model-artifacts.jsonl").write_bytes(_G3_FIXTURE_CACHE[3])
-        return _G3_FIXTURE_CACHE[0]
+        run_manifest_path = root / "G3-run-manifest.json"
+        run_manifest_path.write_bytes(_G3_FIXTURE_CACHE[2])
+        model_artifacts_path = root / "G3-model-artifacts.jsonl"
+        model_artifacts_path.write_bytes(_G3_FIXTURE_CACHE[3])
+        reports = {key: json.loads(value) for key, value in _G3_FIXTURE_CACHE[0].items()}
+        run_manifest = json.loads(_G3_FIXTURE_CACHE[2])
+        run_manifest_raw, binding = bind_g3_fixture(
+            root,
+            preregistration=reports["preregistration"],
+            run_manifest=run_manifest,
+            run_manifest_path=run_manifest_path,
+            ledger_raw=_G3_FIXTURE_CACHE[1],
+            model_artifacts_raw=_G3_FIXTURE_CACHE[3],
+            ledger_path=ledger_path,
+            model_artifacts_path=model_artifacts_path,
+        )
+        reports["registry_execution_binding"] = binding
+        reports["complete_denominator"]["run_manifest"]["sha256"] = hashlib.sha256(run_manifest_raw).hexdigest()
+        return {key: canonicalize(value) for key, value in reports.items()}
     model_ids = {
         "candidate": "exponential_family", "uniform": "uniform",
         "expanding": "expanding", "ewma": "ewma",
@@ -107,7 +124,11 @@ def _build_g3_fixture(root: Path) -> dict[str, bytes]:
     ledger_raw = b"".join(canonicalize(row) + b"\n" for row in rows)
     ledger_path.write_bytes(ledger_raw)
     model_artifacts_path = root / "G3-model-artifacts.jsonl"
-    model_artifacts_raw = b"{}\n" * 15894
+    artifact_ids = [row["artifact_id"] for row in rows if row["artifact_id"] is not None]
+    model_artifacts_raw = b"".join(
+        canonicalize({"artifact_id": artifact_id}) + b"\n"
+        for artifact_id in artifact_ids
+    )
     model_artifacts_path.write_bytes(model_artifacts_raw)
     run_manifest_path = root / "G3-run-manifest.json"
     run_manifest = {
@@ -252,9 +273,21 @@ def _build_g3_fixture(root: Path) -> dict[str, bytes]:
         "complete_denominator": denominator, "baseline_comparison": baseline,
         "multiplicity_control": multiplicity, "calibration": calibration,
     }
-    encoded = {key: canonicalize(value) for key, value in reports.items()}
-    _G3_FIXTURE_CACHE = (encoded, ledger_raw, run_manifest_raw, model_artifacts_raw)
-    return encoded
+    base_encoded = {key: canonicalize(value) for key, value in reports.items()}
+    _G3_FIXTURE_CACHE = (base_encoded, ledger_raw, run_manifest_raw, model_artifacts_raw)
+    run_manifest_raw, binding = bind_g3_fixture(
+        root,
+        preregistration=reports["preregistration"],
+        run_manifest=run_manifest,
+        run_manifest_path=run_manifest_path,
+        ledger_raw=ledger_raw,
+        model_artifacts_raw=model_artifacts_raw,
+        ledger_path=ledger_path,
+        model_artifacts_path=model_artifacts_path,
+    )
+    reports["registry_execution_binding"] = binding
+    reports["complete_denominator"]["run_manifest"]["sha256"] = hashlib.sha256(run_manifest_raw).hexdigest()
+    return {key: canonicalize(value) for key, value in reports.items()}
 
 
 class TypedReadinessReceiptTests(unittest.TestCase):
