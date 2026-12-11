@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import math
 import os
 from pathlib import Path
 import re
@@ -186,14 +185,13 @@ def _validate_lot055_protocol(spec: dict[str, Any]) -> None:
     if protocol["bootstrap_seeds_by_zone_and_comparison"] != expected_comparison_seeds:
         raise ExperimentRegistryError("LOT-055 comparison bootstrap seeds do not match the frozen seed schedule")
     if (type(protocol["alpha"]) not in (int, float)
-            or not math.isfinite(protocol["alpha"]) or protocol["alpha"] != 0.05
+            or protocol["alpha"] != 0.05
             or protocol["multiplicity_family"] != [
                 "candidate_vs_uniform:front", "candidate_vs_uniform:back"
             ]):
         raise ExperimentRegistryError("LOT-055 alpha or co-primary multiplicity family is invalid")
     if (protocol["calibration_method"] != "marginal-inclusion-ece-10-bin-v1"
             or type(protocol["calibration_tolerance"]) not in (int, float)
-            or not math.isfinite(protocol["calibration_tolerance"])
             or not 0 < protocol["calibration_tolerance"] <= 0.05):
         raise ExperimentRegistryError("LOT-055 calibration method or tolerance is invalid")
     seed_contract = {
