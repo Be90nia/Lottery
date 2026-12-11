@@ -719,6 +719,30 @@ class ExperimentRegistryTests(unittest.TestCase):
         )
         self.assertIn(registered["experiment_id"], snapshot["experiments"])
 
+    def test_verification_snapshot_exposes_start_and_terminal_event_identity(self):
+        registered = self.register_confirmatory()
+        started = self.registry.start_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="terminal-identity",
+            config=experiment_spec()["trial_plan"][0],
+            actor="test-suite",
+        )
+        finished = self.registry.finish_trial(
+            experiment_id=registered["experiment_id"],
+            attempt_id="terminal-identity",
+            terminal_status="succeeded",
+            result_sha256=digest("terminal-result"),
+            artifact_sha256=digest("terminal-artifact"),
+            actor="test-suite",
+        )
+        snapshot = self.registry.verification_snapshot()
+        attempt = snapshot["experiments"][registered["experiment_id"]]["attempts"]["terminal-identity"]
+        self.assertEqual(attempt["started_event_id"], started["start_event_id"])
+        self.assertEqual(attempt["finished_event_id"], finished["event_id"])
+        self.assertEqual(attempt["finished_event_hash"], finished["event_hash"])
+        self.assertEqual(attempt["event_count_at_terminal"], snapshot["event_count"])
+        self.assertEqual(attempt["finished_event_hash"], snapshot["event_chain_head_sha256"])
+
     def test_verification_snapshot_rejects_tampered_event_chain(self):
         registered = self.register_confirmatory()
         self.registry.start_trial(
