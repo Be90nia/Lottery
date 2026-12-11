@@ -586,8 +586,24 @@ def _verify_g3_evidence_bundle(
         and attempt is not None
         and attempt.get("status") == "succeeded"
         and attempt.get("trial_id") == registry_binding["trial_id"]
+        and attempt.get("config_sha256") == registry_binding["trial_id"]
         and attempt.get("execution_id") == registry_binding["execution_id"]
         and attempt.get("approval_sha256") == registry_binding["approval_sha256"]
+        and isinstance(run_manifest.get("experiment_binding"), dict)
+        and run_manifest["experiment_binding"].get("schema")
+            == "lottery.experiment-run-binding/v1"
+        and run_manifest["experiment_binding"].get("experiment_id")
+            == registry_binding["registry_experiment_id"]
+        and run_manifest["experiment_binding"].get("trial_id")
+            == registry_binding["trial_id"]
+        and run_manifest["experiment_binding"].get("registry_attempt_id")
+            == registry_binding["attempt_id"]
+        and run_manifest["experiment_binding"].get("execution_id")
+            == registry_binding["execution_id"]
+        and run_manifest["experiment_binding"].get("approval_sha256")
+            == registry_binding["approval_sha256"]
+        and attempt.get("execution_context")
+            == run_manifest["experiment_binding"].get("execution_context")
         and attempt.get("result_sha256") == hashlib.sha256(run_manifest_raw).hexdigest()
         and attempt.get("artifact_sha256") == hashlib.sha256(model_artifacts_raw).hexdigest()
         and attempt.get("storage_commit_receipts_sha256")
