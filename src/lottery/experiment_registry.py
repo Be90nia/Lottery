@@ -205,8 +205,9 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
             or contract["outcomes_observed_at_registration"] is not False
             or spec["holdout_accessed"] is not False
             or spec["outcomes_observed"] is not False
-            or spec["experiment_class"] != "confirmatory"):
-        raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered and holdout-free")
+            or spec["experiment_class"] != "confirmatory"
+            or spec["parent_experiment_id"] is not None):
+        raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered as a new root and holdout-free")
 
 
 def _validate_spec(spec: dict[str, Any]) -> None:
