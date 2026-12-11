@@ -209,7 +209,7 @@ class G3ProtocolProjectionTests(unittest.TestCase):
                 output_path=output,
             )
             self.assertEqual(first, project_lot055_preregistration(spec))
-            expected_bytes = canonicalize(first) + b"\\n"
+            expected_bytes = canonicalize(first) + b"\n"
             self.assertEqual(output.read_bytes(), expected_bytes)
             second = build_g3_preregistration(
                 registry_root=registry.root,
