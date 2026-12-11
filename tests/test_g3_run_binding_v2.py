@@ -358,7 +358,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
     def test_runner_rejects_unregistered_trial_before_starting_an_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = ExperimentRegistry(Path(directory) / "experiment-registry")
-            _, registration, _ = register_confirmatory_spec(registry)
+            spec, registration, _ = register_confirmatory_spec(registry)
             with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
                 runner.subprocess,
                 "run",
