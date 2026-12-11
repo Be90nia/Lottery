@@ -128,12 +128,14 @@ def bind_g3_fixture(
     execution_id = started["execution_id"]
     trial_id = started["trial_id"]
     artifact_ids = []
+    seen_artifact_ids: set[str] = set()
     for line_number, line in enumerate(model_artifacts_raw.splitlines(), 1):
         artifact = json.loads(line)
         artifact_id = artifact.get("artifact_id")
-        if not isinstance(artifact_id, str) or artifact_id in artifact_ids:
+        if not isinstance(artifact_id, str) or artifact_id in seen_artifact_ids:
             raise AssertionError(f"fixture artifact ID missing or duplicated at line {line_number}")
         artifact_ids.append(artifact_id)
+        seen_artifact_ids.add(artifact_id)
     provenance_raw = b"\n".join(
         canonicalize({
             "schema": "lottery.model-artifact-provenance/v1",
