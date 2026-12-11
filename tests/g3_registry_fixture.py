@@ -25,6 +25,7 @@ def _execution_context() -> dict[str, Any]:
     env = {
         "GITHUB_REPOSITORY": repository,
         "GITHUB_REPOSITORY_ID": "1461523125",
+        "LOTTERY_WORKFLOW_ID": "423307604",
         "GITHUB_WORKFLOW_REF": f"{repository}/{workflow_path}@refs/heads/g3-fixture",
         "GITHUB_RUN_ID": "45130000000",
         "GITHUB_RUN_ATTEMPT": "1",
@@ -39,6 +40,7 @@ def _execution_context() -> dict[str, Any]:
         checked_out_sha=commit,
         expected_repository=repository,
         expected_repository_id="1461523125",
+        expected_workflow_id=423307604,
         expected_workflow_path=workflow_path,
     )
 
@@ -158,6 +160,7 @@ def bind_g3_fixture(
         execution_context=context,
         expected_repository="Be90nia/Lottery",
         expected_repository_id="1461523125",
+        expected_workflow_id=423307604,
         expected_workflow_path=".github/workflows/subset-research.yml",
     )
     execution_id = started["execution_id"]
