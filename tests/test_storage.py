@@ -89,6 +89,48 @@ class FileSystemObjectStoreTests(unittest.TestCase):
                 execution_id="not-a-digest",
             )
 
+    def test_verify_commit_resolves_stage_validation_commit_and_object_bytes(self):
+        execution_id = "e" * 64
+        staged = self.store.stage(
+            idempotency_key="verify-commit-chain",
+            content=b'{"result":"verified"}',
+            media_type="application/json",
+            schema_version="lottery.g3-run-output/v1",
+            producer_commit="f" * 40,
+            producer_runtime="CPython 3.12",
+            execution_id=execution_id,
+        )
+        self.store.validate(
+            operation_id=staged["operation_id"],
+            validator=lambda raw: raw == b'{"result":"verified"}',
+            validator_id="lottery.g3-json-object-or-jsonl/v1",
+        )
+        commit = self.store.commit(operation_id=staged["operation_id"])
+        pointer = self.store.publish_pointer(
+            name="verify-commit-chain",
+            operation_id=staged["operation_id"],
+            expected_generation=0,
+        )
+        verified = self.store.verify_commit(
+            operation_id=staged["operation_id"],
+            expected_content_sha256=commit["content_sha256"],
+        )
+        self.assertEqual(verified, commit)
+        self.assertEqual(self.store.read_pointer("verify-commit-chain"), pointer)
+        self.assertEqual(
+            self.store._verify_bytes(
+                self.store._object_path(commit["content_sha256"]),
+                commit["content_sha256"],
+                commit["byte_length"],
+            ),
+            b'{"result":"verified"}',
+        )
+        with self.assertRaisesRegex(StorageError, "expected output"):
+            self.store.verify_commit(
+                operation_id=staged["operation_id"],
+                expected_content_sha256="0" * 64,
+            )
+
     def test_commit_requires_validation_and_pointer_is_cas_published(self):
         staged = self.store.stage(
             idempotency_key="inventory-1",
