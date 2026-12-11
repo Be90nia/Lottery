@@ -1162,9 +1162,14 @@ class ExperimentRegistry:
             "experiment_class", "trial_id", "registry_attempt_id", "execution_id",
             "execution_context",
         }
+        expected_binding_schema = expected_binding.get(
+            "schema", "lottery.experiment-run-binding/v1"
+        )
+        if expected_binding_schema == "lottery.experiment-run-binding/v2":
+            required_binding_fields.add("lot055_protocol_sha256")
         if (not isinstance(manifest_binding, dict)
                 or set(manifest_binding) != required_binding_fields
-                or manifest_binding.get("schema") != "lottery.experiment-run-binding/v1"
+                or manifest_binding.get("schema") != expected_binding_schema
                 or manifest.get("experiment_id") != expected_binding["experiment_id"]
                 or manifest.get("experiment_class") != expected_binding["experiment_class"]):
             raise ExperimentRegistryError("LOT-065 run manifest is missing its closed registry experiment binding")
