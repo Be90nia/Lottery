@@ -324,16 +324,10 @@ class G3SemanticEvidenceTests(unittest.TestCase):
             "registry_execution_binding": canonicalize(registry_binding),
         }
 
-    def _refresh_ledger_and_manifest_bindings(self):
+    def _rebind_run_manifest(self):
         ledger_raw = self.ledger_path.read_bytes()
-        self.denominator["ledger"]["sha256"] = hashlib.sha256(ledger_raw).hexdigest()
-        self.run_manifest["output_files"]["target-score-ledger.jsonl"] = {
-            "sha256": hashlib.sha256(ledger_raw).hexdigest(),
-            "bytes": len(ledger_raw),
-        }
-        # Rebuild the synthetic registry/store around the mutated bytes so the
-        # test reaches the intended semantic assertion rather than failing on
-        # stale receipt digests.
+        # Rebuild the synthetic registry/store around the current manifest
+        # bytes so each negative test reaches its intended semantic assertion.
         shutil.rmtree(self.root / "experiment-registry", ignore_errors=True)
         shutil.rmtree(self.root / "durable-store", ignore_errors=True)
         self.run_manifest.pop("manifest_sha256", None)
@@ -350,6 +344,15 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
         self.raw["complete_denominator"] = canonicalize(self.denominator)
         self.raw["registry_execution_binding"] = canonicalize(registry_binding)
+
+    def _refresh_ledger_and_manifest_bindings(self):
+        ledger_raw = self.ledger_path.read_bytes()
+        self.denominator["ledger"]["sha256"] = hashlib.sha256(ledger_raw).hexdigest()
+        self.run_manifest["output_files"]["target-score-ledger.jsonl"] = {
+            "sha256": hashlib.sha256(ledger_raw).hexdigest(),
+            "bytes": len(ledger_raw),
+        }
+        self._rebind_run_manifest()
 
     def verify(self):
         release_manifest = {
@@ -506,8 +509,7 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
         self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
         self.run_manifest_path.write_bytes(self.run_manifest_raw)
-        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
-        self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self._rebind_run_manifest()
         with self.assertRaisesRegex(ReceiptVerificationError, "run manifest is missing, non-confirmatory"):
             self.verify()
 
@@ -517,8 +519,7 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.run_manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(body)).hexdigest()
         self.run_manifest_raw = canonicalize(self.run_manifest) + b"\n"
         self.run_manifest_path.write_bytes(self.run_manifest_raw)
-        self.denominator["run_manifest"]["sha256"] = hashlib.sha256(self.run_manifest_raw).hexdigest()
-        self.raw["complete_denominator"] = canonicalize(self.denominator)
+        self._rebind_run_manifest()
         with self.assertRaisesRegex(ReceiptVerificationError, "run manifest is missing, non-confirmatory"):
             self.verify()
 
