@@ -409,6 +409,35 @@ class G3SemanticEvidenceTests(unittest.TestCase):
         self.assertEqual(self.verify(), [
             {"path": self.ledger_path.name, "sha256": hashlib.sha256(self.ledger_raw).hexdigest()},
         ])
+        from scripts.build_g3_evidence import _verify_registry_binding, G3EvidenceBuildError
+        verified = _verify_registry_binding(
+            run_manifest=self.run_manifest,
+            run_manifest_raw=self.run_manifest_raw,
+            model_artifacts_raw=self.model_artifacts_raw,
+            registration_raw=canonicalize(self.prereg),
+            registry_root=self.root / "experiment-registry",
+            registry_run_receipt_path=self.root / "registry-run-receipt.json",
+            artifact_provenance_path=self.root / "model-artifact-provenance.jsonl",
+            durable_store_root=self.root / "durable-store",
+            storage_commit_receipts_path=self.root / "storage-commit-receipts.json",
+            ledger_path=self.ledger_path,
+        )
+        self.assertEqual(verified["status"], "VERIFIED")
+        bad_projection = dict(self.prereg)
+        bad_projection["calibration_tolerance"] = 0.04
+        with self.assertRaisesRegex(G3EvidenceBuildError, "not the approved pre-outcome LOT-055 protocol"):
+            _verify_registry_binding(
+                run_manifest=self.run_manifest,
+                run_manifest_raw=self.run_manifest_raw,
+                model_artifacts_raw=self.model_artifacts_raw,
+                registration_raw=canonicalize(bad_projection),
+                registry_root=self.root / "experiment-registry",
+                registry_run_receipt_path=self.root / "registry-run-receipt.json",
+                artifact_provenance_path=self.root / "model-artifact-provenance.jsonl",
+                durable_store_root=self.root / "durable-store",
+                storage_commit_receipts_path=self.root / "storage-commit-receipts.json",
+                ledger_path=self.ledger_path,
+            )
 
     def test_complete_g3_evidence_reconciles_full_2649_target_ledger(self):
         verified = self.verify()
