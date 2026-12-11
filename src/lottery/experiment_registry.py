@@ -608,6 +608,7 @@ class ExperimentRegistry:
                 "event_chain_head_sha256": (
                     events[-1]["event_hash"] if events else "0" * 64
                 ),
+                "events": events,
             }
 
     def register_experiment(
