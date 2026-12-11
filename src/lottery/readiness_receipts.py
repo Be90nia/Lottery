@@ -686,6 +686,46 @@ def _verify_g3_evidence_bundle(
             == prereg["experiment_id"],
         "preregistration experiment identity does not bind the run manifest",
     )
+    provenance_declaration = run_manifest.get("output_files", {}).get(
+        "model-artifact-provenance.jsonl"
+    )
+    require(
+        isinstance(provenance_declaration, dict)
+        and provenance_declaration.get("sha256") == hashlib.sha256(provenance_raw).hexdigest()
+        and provenance_declaration.get("bytes") == len(provenance_raw)
+        and type(run_manifest.get("model_artifact_provenance_count")) is int,
+        "model-artifact provenance inventory is not bound to exact manifest bytes",
+    )
+    artifact_ids: set[str] = set()
+    for line_number, line in enumerate(model_artifacts_raw.splitlines(), 1):
+        artifact = _strict_json(line, f"G3 model artifact line {line_number}")
+        artifact_id = artifact.get("artifact_id")
+        require(
+            isinstance(artifact_id, str) and artifact_id and artifact_id not in artifact_ids,
+            "model-artifact ledger contains a missing or duplicate artifact ID",
+        )
+        artifact_ids.add(artifact_id)
+    provenance_ids: set[str] = set()
+    for line_number, line in enumerate(provenance_raw.splitlines(), 1):
+        item = _strict_json(line, f"G3 model-artifact provenance line {line_number}")
+        artifact_id = item.get("artifact_id")
+        require(
+            item.get("schema") == "lottery.model-artifact-provenance/v1"
+            and item.get("experiment_id") == registry_binding["registry_experiment_id"]
+            and item.get("trial_id") == registry_binding["trial_id"]
+            and item.get("attempt_id") == registry_binding["attempt_id"]
+            and item.get("execution_id") == registry_binding["execution_id"]
+            and item.get("evaluation_run_id") == run_manifest.get("run_id")
+            and isinstance(artifact_id, str)
+            and artifact_id not in provenance_ids,
+            "model-artifact provenance contains a missing, duplicate, or cross-execution binding",
+        )
+        provenance_ids.add(artifact_id)
+    require(
+        artifact_ids == provenance_ids
+        and len(artifact_ids) == run_manifest["model_artifact_provenance_count"],
+        "model-artifact provenance does not cover the exact artifact inventory",
+    )
     run_models = run_manifest.get("models")
     expected_model_families = {
         "uniform": "uniform_analytic",
