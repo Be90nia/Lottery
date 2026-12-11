@@ -583,6 +583,14 @@ def _verify_g3_evidence_bundle(
         and registration.get("experiment_id") == registry_binding["registry_experiment_id"]
         and registration.get("spec_sha256") == registry_binding["registry_experiment_id"]
         and isinstance(registered_spec, dict)
+        and registered_spec.get("experiment_class") == "confirmatory"
+        and registered_spec.get("outcomes_observed") is False
+        and registered_spec.get("holdout_accessed") is False
+        and registered_spec.get("training_snapshot_sha256") == prereg["snapshot_sha256"]
+        and registered_spec.get("target_manifest_sha256") == prereg["target_manifest_sha256"]
+        and registered_spec.get("multiplicity_family") == prereg["multiplicity_family"]
+        and registered_spec.get("bootstrap_replicates") == prereg["bootstrap_replicates"]
+        and registered_spec.get("block_length") == prereg["block_length"]
         and registration.get("approval_sha256") == registry_binding["approval_sha256"]
         and attempt is not None
         and attempt.get("status") == "succeeded"
