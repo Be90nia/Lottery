@@ -570,6 +570,27 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             with self.assertRaises(ExperimentRegistryError):
                 registry.verification_snapshot()
 
+    def test_registry_api_cannot_bypass_v2_protected_approval_admission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec, registration, _ = register_confirmatory_spec(registry)
+            context = actions_context()
+            with self.assertRaises(ExperimentApprovalError):
+                registry.start_trial(
+                    experiment_id=registration["experiment_id"],
+                    attempt_id="direct-registry-bypass",
+                    config=spec["trial_plan"][0],
+                    actor=context["actor"],
+                    execution_context=context,
+                    expected_repository="Be90nia/Lottery",
+                    expected_repository_id="1461523125",
+                    expected_workflow_id=423307604,
+                    expected_workflow_path=".github/workflows/subset-research.yml",
+                )
+            snapshot = registry.verification_snapshot()
+            self.assertEqual(snapshot["event_count"], 1)
+            self.assertEqual(snapshot["experiments"][registration["experiment_id"]]["attempts"], {})
+
     def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
         def raising_verifier(receipt, expected):
             raise RuntimeError("protected policy service unavailable")
