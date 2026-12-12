@@ -725,10 +725,11 @@ class ExperimentRegistry:
         path = self._approval_path(approval_sha256)
         try:
             raw = path.read_bytes()
-            receipt = _read_canonical(path)
-        except (OSError, ExperimentRegistryError) as exc:
+            receipt = parse_json_strict(raw)
+        except (OSError, ArtifactValidationError) as exc:
             raise ExperimentApprovalError("protected approval receipt is missing or invalid") from exc
-        if (_sha(raw) != approval_sha256
+        if (not isinstance(receipt, dict) or canonicalize(receipt) != raw
+                or _sha(raw) != approval_sha256
                 or receipt.get("experiment_id") != experiment_id
                 or receipt.get("spec_sha256") != spec_sha256):
             raise ExperimentApprovalError("protected approval receipt digest or experiment binding mismatch")
