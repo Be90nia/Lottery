@@ -1452,6 +1452,17 @@ def run(
     approval_verifier: Callable[[dict, dict], bool] | None = None,
 ) -> dict:
     """Run evaluation; confirmatory admission requires a protected verifier injection."""
+    registry_root_for_run = registry_root or output_path.parent / "experiment-registry"
+    baseline_event_count = None
+    if require_execution_binding:
+        try:
+            baseline_event_count = ExperimentRegistry(
+                registry_root_for_run
+            ).verification_snapshot()["event_count"]
+        except Exception:
+            # If the prior chain cannot be verified, do not guess which attempt
+            # this invocation started; the read-only reconciler must report it.
+            baseline_event_count = None
     try:
         return _run_impl(
             snapshot_path, output_path, checkpoint_dir,
@@ -1476,25 +1487,24 @@ def run(
                     expected_workflow_id=EXPECTED_WORKFLOW_ID,
                     expected_workflow_path=EXPECTED_WORKFLOW_PATH,
                 )
-                root = registry_root or output_path.parent / "experiment-registry"
-                registry = ExperimentRegistry(root)
-                snapshot = registry.snapshot()
-                for experiment_id, experiment in snapshot["experiments"].items():
-                    for attempt_id, attempt in experiment["attempts"].items():
-                        if (attempt.get("execution_id") == execution["execution_id"]
-                                and attempt.get("status") == "running"):
-                            registry.finish_trial(
-                                experiment_id=experiment_id,
-                                attempt_id=attempt_id,
-                                terminal_status="runner_error",
-                                failure_code=type(exc).__name__,
-                                execution_id=execution["execution_id"],
-                                actor=execution["actor"],
-                            )
-                            break
-                    else:
-                        continue
-                    break
+                registry = ExperimentRegistry(registry_root_for_run)
+                if baseline_event_count is not None:
+                    events = registry._read_events()
+                    invocation_starts = [
+                        event for event in events[baseline_event_count:]
+                        if event.get("event_type") == "trial_started"
+                        and event.get("execution_id") == execution["execution_id"]
+                    ]
+                    if len(invocation_starts) == 1:
+                        event = invocation_starts[0]
+                        registry.finish_trial(
+                            experiment_id=event["experiment_id"],
+                            attempt_id=event["attempt_id"],
+                            terminal_status="runner_error",
+                            failure_code=type(exc).__name__,
+                            execution_id=execution["execution_id"],
+                            actor=execution["actor"],
+                        )
             except Exception:
                 # Preserve the original exception. A later read-only reconciler
                 # must report any attempt that could not be terminalized here.
