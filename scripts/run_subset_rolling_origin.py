@@ -1498,14 +1498,18 @@ def main() -> int:
     parser.add_argument("--confirmatory-trial-id")
     parser.add_argument("--require-execution-binding", action="store_true")
     args = parser.parse_args()
-    run(
-        args.snapshot, args.output, args.checkpoint_dir,
-        registry_root=args.registry_root,
-        registration_path=args.registration,
-        require_execution_binding=args.require_execution_binding,
-        confirmatory_experiment_id=args.confirmatory_experiment_id,
-        confirmatory_trial_id=args.confirmatory_trial_id,
-    )
+    try:
+        run(
+            args.snapshot, args.output, args.checkpoint_dir,
+            registry_root=args.registry_root,
+            registration_path=args.registration,
+            require_execution_binding=args.require_execution_binding,
+            confirmatory_experiment_id=args.confirmatory_experiment_id,
+            confirmatory_trial_id=args.confirmatory_trial_id,
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"rolling-origin execution blocked: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
