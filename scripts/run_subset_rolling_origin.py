@@ -18,6 +18,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from lottery.backtest import _probabilities
 from lottery.execution_context import execution_context_from_env
@@ -246,6 +247,34 @@ def _start_registered_execution(
     spec, trial_config = _build_g3_registry_spec(rows, snapshot_digest, registration_path)
     registry = ExperimentRegistry(registry_root)
     registration = registry.register_experiment(spec, actor=execution["actor"])
+    # A stored receipt digest proves only byte identity. Re-resolve the immutable
+    # receipt and re-run the protected approval policy immediately before admission.
+    # The caller cannot replace this with a boolean flag or registry-supplied policy.
+    if not callable(approval_verifier):
+        raise ValueError("protected runtime approval verifier is unavailable; confirmatory admission is disabled")
+    approval_receipt = registry.load_approval_receipt(
+        registration["approval_sha256"],
+        experiment_id=experiment_id,
+        spec_sha256=registration["spec_sha256"],
+    )
+    protocol_sha256 = hashlib.sha256(canonicalize(spec["lot055_protocol"])).hexdigest()
+    approval_expectations = {
+        "policy": "LOT-064-confirmatory-v1",
+        "experiment_id": experiment_id,
+        "spec_sha256": registration["spec_sha256"],
+        "lot055_protocol_sha256": protocol_sha256,
+        "trial_id": trial_id,
+        "approval_disposition": "protected_approval",
+        "execution_id": execution["execution_id"],
+        "execution_context": execution,
+    }
+    try:
+        approval_verified = approval_verifier(approval_receipt, approval_expectations)
+    except Exception as exc:
+        raise ValueError("protected runtime approval verifier failed; confirmatory admission denied") from exc
+    if approval_verified is not True:
+        raise ValueError("protected runtime approval verifier rejected or could not determine approval")
+
     attempt_id = "exec-" + execution["execution_id"]
     registry.start_trial(
         experiment_id=registration["experiment_id"],
@@ -284,8 +313,13 @@ def _start_confirmatory_registered_execution(
     trial_id: str,
     rows: list[dict],
     snapshot_digest: str,
+    *, approval_verifier: Callable[[dict, dict], bool] | None = None,
 ) -> tuple[ExperimentRegistry, dict]:
-    """Admit one exact, already-registered LOT-064 v2 confirmatory trial before scoring."""
+    """Admit one exact v2 trial only after a protected runtime approval re-check.
+
+    The verifier must be injected by the protected execution boundary. No CLI or
+    registry-controlled verifier is accepted; absence fails closed before trial start.
+    """
     if re.fullmatch(r"[0-9a-f]{64}", experiment_id or "") is None:
         raise ValueError("confirmatory experiment ID must be a lowercase SHA-256")
     if re.fullmatch(r"[0-9a-f]{64}", trial_id or "") is None:
@@ -1209,6 +1243,7 @@ def _run_impl(
     require_execution_binding: bool = False,
     confirmatory_experiment_id: str | None = None,
     confirmatory_trial_id: str | None = None,
+    approval_verifier: Callable[[dict, dict], bool] | None = None,
 ) -> dict:
     if ((confirmatory_experiment_id is not None or confirmatory_trial_id is not None)
             and not require_execution_binding):
@@ -1223,7 +1258,7 @@ def _run_impl(
                 raise ValueError("confirmatory execution requires only an experiment ID and exact trial ID")
             registry, experiment_binding = _start_confirmatory_registered_execution(
                 registry_root, confirmatory_experiment_id, confirmatory_trial_id,
-                rows, digest,
+                rows, digest, approval_verifier=approval_verifier,
             )
         else:
             if registration_path is None:
@@ -1414,8 +1449,9 @@ def run(
     require_execution_binding: bool = False,
     confirmatory_experiment_id: str | None = None,
     confirmatory_trial_id: str | None = None,
+    approval_verifier: Callable[[dict, dict], bool] | None = None,
 ) -> dict:
-    """Run evaluation and append a runner_error terminal if a bound attempt aborts."""
+    """Run evaluation; confirmatory admission requires a protected verifier injection."""
     try:
         return _run_impl(
             snapshot_path, output_path, checkpoint_dir,
@@ -1424,6 +1460,7 @@ def run(
             require_execution_binding=require_execution_binding,
             confirmatory_experiment_id=confirmatory_experiment_id,
             confirmatory_trial_id=confirmatory_trial_id,
+            approval_verifier=approval_verifier,
         )
     except Exception as exc:
         if require_execution_binding:
