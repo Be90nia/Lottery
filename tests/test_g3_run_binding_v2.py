@@ -337,10 +337,27 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 "run",
                 return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
             ):
+                verifier_calls = []
+                def protected_test_verifier(receipt, expected):
+                    verifier_calls.append((receipt, expected))
+                    return (
+                        receipt["experiment_id"] == expected["experiment_id"]
+                        and receipt["spec_sha256"] == expected["spec_sha256"]
+                        and expected["policy"] == "LOT-064-confirmatory-v1"
+                        and expected["approval_disposition"] == "protected_approval"
+                        and expected["trial_id"] == trial_id
+                        and expected["lot055_protocol_sha256"] == hashlib.sha256(
+                            canonicalize(spec["lot055_protocol"])
+                        ).hexdigest()
+                    )
                 loaded_registry, binding = runner._start_confirmatory_registered_execution(
                     registry.root, registration["experiment_id"], trial_id,
                     snapshot_rows(), spec["training_snapshot_sha256"],
+                    approval_verifier=protected_test_verifier,
                 )
+            self.assertEqual(len(verifier_calls), 1)
+            self.assertEqual(verifier_calls[0][0]["experiment_id"], registration["experiment_id"])
+            self.assertEqual(verifier_calls[0][1]["execution_context"]["execution_id"], binding["execution_context"]["execution_id"])
             self.assertEqual(loaded_registry.root, registry.root)
             self.assertEqual(binding["schema"], "lottery.experiment-run-binding/v2")
             self.assertEqual(binding["experiment_class"], "confirmatory")
@@ -354,6 +371,29 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             attempt = registry.verification_snapshot()["experiments"][registration["experiment_id"]]["attempts"][binding["attempt_id"]]
             self.assertEqual(attempt["status"], "running")
             self.assertEqual(attempt["config_sha256"], trial_id)
+
+    def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
+        for verifier in (None, lambda receipt, expected: False):
+            with self.subTest(verifier_available=verifier is not None), tempfile.TemporaryDirectory() as directory:
+                registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+                spec, registration, trial_id = register_confirmatory_spec(registry)
+                with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
+                    runner.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "protected runtime approval verifier"):
+                        runner._start_confirmatory_registered_execution(
+                            registry.root, registration["experiment_id"], trial_id,
+                            snapshot_rows(), spec["training_snapshot_sha256"],
+                            approval_verifier=verifier,
+                        )
+                snapshot = registry.verification_snapshot()
+                self.assertEqual(snapshot["event_count"], 1)
+                self.assertEqual(snapshot["event_chain_head_sha256"], registry._read_events()[-1]["event_hash"])
+                self.assertEqual(
+                    snapshot["experiments"][registration["experiment_id"]]["attempts"], {}
+                )
 
     def test_runner_rejects_unregistered_trial_before_starting_an_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
