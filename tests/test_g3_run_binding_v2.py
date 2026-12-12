@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from lottery.execution_context import execution_context_from_env
-from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentRegistry, _execution_binding_expectations
+from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentApprovalError, ExperimentRegistry, _execution_binding_expectations
 from scripts import run_subset_rolling_origin as runner
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.rolling_origin_ledger import (
@@ -542,6 +542,31 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 [event["event_type"] for event in registry._read_events()],
                 ["experiment_registered", "trial_started", "artifacts_committed", "trial_finished"],
             )
+
+    def test_approval_receipt_resolution_uses_one_canonical_digest_bound_byte_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec, registration, _ = register_confirmatory_spec(registry)
+            receipt = registry.load_approval_receipt(
+                registration["approval_sha256"],
+                experiment_id=registration["experiment_id"],
+                spec_sha256=registration["spec_sha256"],
+            )
+            self.assertEqual(receipt["experiment_id"], registration["experiment_id"])
+            with self.assertRaises(ExperimentApprovalError):
+                registry.load_approval_receipt(
+                    registration["approval_sha256"],
+                    experiment_id=digest("different-experiment"),
+                    spec_sha256=registration["spec_sha256"],
+                )
+            approval_path = registry._approval_path(registration["approval_sha256"])
+            approval_path.write_bytes(approval_path.read_bytes() + b" ")
+            with self.assertRaises(ExperimentApprovalError):
+                registry.load_approval_receipt(
+                    registration["approval_sha256"],
+                    experiment_id=registration["experiment_id"],
+                    spec_sha256=registration["spec_sha256"],
+                )
 
     def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
         for verifier in (None, lambda receipt, expected: False):
