@@ -350,34 +350,6 @@ def _start_confirmatory_registered_execution(
     )
     if trial_config is None:
         raise ValueError("confirmatory trial ID is not present in the immutable registered trial plan")
-    # A stored receipt digest proves only byte identity. Re-resolve the immutable
-    # receipt and re-run the protected approval policy immediately before admission.
-    # The caller cannot replace this with a boolean flag or registry-supplied policy.
-    if not callable(approval_verifier):
-        raise ValueError("protected runtime approval verifier is unavailable; confirmatory admission is disabled")
-    approval_receipt = registry.load_approval_receipt(
-        registration["approval_sha256"],
-        experiment_id=experiment_id,
-        spec_sha256=registration["spec_sha256"],
-    )
-    protocol_sha256 = hashlib.sha256(canonicalize(spec["lot055_protocol"])).hexdigest()
-    approval_expectations = {
-        "policy": "LOT-064-confirmatory-v1",
-        "experiment_id": experiment_id,
-        "spec_sha256": registration["spec_sha256"],
-        "lot055_protocol_sha256": protocol_sha256,
-        "trial_id": trial_id,
-        "approval_disposition": "protected_approval",
-        "execution_id": execution["execution_id"],
-        "execution_context": execution,
-    }
-    try:
-        approval_verified = approval_verifier(approval_receipt, approval_expectations)
-    except Exception as exc:
-        raise ValueError("protected runtime approval verifier failed; confirmatory admission denied") from exc
-    if approval_verified is not True:
-        raise ValueError("protected runtime approval verifier rejected or could not determine approval")
-
     attempt_id = "exec-" + execution["execution_id"]
     registry.start_trial(
         experiment_id=experiment_id,
@@ -389,6 +361,7 @@ def _start_confirmatory_registered_execution(
         expected_repository_id=EXPECTED_REPOSITORY_ID,
         expected_workflow_id=EXPECTED_WORKFLOW_ID,
         expected_workflow_path=EXPECTED_WORKFLOW_PATH,
+        approval_verifier=approval_verifier,
     )
     binding = {
         "schema": "lottery.experiment-run-binding/v2",
