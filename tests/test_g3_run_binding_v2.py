@@ -601,6 +601,11 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             })
             self.assertTrue(all(item["read_back_verified"] for item in receipt["storage_receipts"].values()))
             self.assertEqual(receipt["approval_sha256"], registration["approval_sha256"])
+            self.assertEqual(receipt["start_event_id"], attempt["started_event_id"])
+            self.assertEqual(receipt["start_event_sha256"], attempt["started_event_hash"])
+            self.assertEqual(receipt["terminal_event_id"], attempt["finished_event_id"])
+            self.assertEqual(receipt["terminal_event_sha256"], attempt["finished_event_hash"])
+            self.assertEqual(receipt["event_count_at_terminal"], replay["event_count"])
             self.assertEqual(receipt["event_chain_head_sha256"], replay["event_chain_head_sha256"])
             self.assertEqual(
                 [event["event_type"] for event in registry._read_events()],
