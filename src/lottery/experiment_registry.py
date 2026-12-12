@@ -488,7 +488,7 @@ class ExperimentRegistry:
             events = self._read_events()
         experiments: dict[str, dict[str, Any]] = {}
         execution_ids: dict[str, tuple[str, str]] = {}
-        for event in events:
+        for event_index, event in enumerate(events, 1):
             experiment_id = event.get("experiment_id")
             if event.get("event_type") == "experiment_registered":
                 if experiment_id in experiments:
@@ -557,6 +557,9 @@ class ExperimentRegistry:
                     )
                 attempts[attempt_id] = {
                     "attempt_id": attempt_id,
+                    "started_event_id": event["event_id"],
+                    "started_event_hash": event["event_hash"],
+                    "started_event_count": event_index,
                     "config_sha256": event["config_sha256"],
                     "trial_id": event["config_sha256"],
                     "execution_context": execution_context,
@@ -683,6 +686,9 @@ class ExperimentRegistry:
                 attempt.update({
                     "status": event["terminal_status"],
                     "finished_at_utc": event["occurred_at_utc"],
+                    "finished_event_id": event["event_id"],
+                    "finished_event_hash": event["event_hash"],
+                    "event_count_at_terminal": event_index,
                     "artifact_sha256": event["artifact_sha256"],
                     "result_sha256": event["result_sha256"],
                     "storage_receipts_sha256": event.get("storage_receipts_sha256"),
