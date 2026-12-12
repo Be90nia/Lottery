@@ -501,8 +501,10 @@ class ExperimentRegistry:
                 if approval_hash is not None:
                     approval_path = self._approval_path(approval_hash)
                     approval_raw = approval_path.read_bytes()
-                    approval = _read_canonical(approval_path)
-                    if (_sha(approval_raw) != approval_hash
+                    approval = parse_json_strict(approval_raw)
+                    if (not isinstance(approval, dict)
+                            or canonicalize(approval) != approval_raw
+                            or _sha(approval_raw) != approval_hash
                             or approval.get("experiment_id") != experiment_id
                             or approval.get("spec_sha256") != experiment_id):
                         raise ExperimentRegistryError("experiment approval receipt is missing or mismatched")
