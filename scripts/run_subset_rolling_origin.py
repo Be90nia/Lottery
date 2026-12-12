@@ -501,7 +501,7 @@ def _finish_registered_execution(
         storage_receipts_sha256=storage_receipts_sha256,
         actor=execution["actor"],
     )
-    snapshot = registry.snapshot()
+    snapshot = registry.verification_snapshot()
     attempt = snapshot["experiments"][binding["experiment_id"]]["attempts"][binding["attempt_id"]]
     if (attempt.get("status") != "succeeded"
             or attempt.get("execution_id") != execution["execution_id"]
@@ -1458,18 +1458,20 @@ def run(
                 )
                 registry = ExperimentRegistry(registry_root_for_run)
                 if baseline_event_count is not None:
-                    with ledger_lock(registry.events_path):
-                        events = registry._read_events()
-                    invocation_starts = [
-                        event for event in events[baseline_event_count:]
-                        if event.get("event_type") == "trial_started"
-                        and event.get("execution_id") == execution["execution_id"]
+                    snapshot = registry.verification_snapshot()
+                    invocation_attempts = [
+                        (experiment_id, attempt_id, attempt)
+                        for experiment_id, experiment in snapshot["experiments"].items()
+                        for attempt_id, attempt in experiment["attempts"].items()
+                        if attempt.get("execution_id") == execution["execution_id"]
+                        and attempt.get("status") == "running"
+                        and attempt.get("started_event_count", 0) > baseline_event_count
                     ]
-                    if len(invocation_starts) == 1:
-                        event = invocation_starts[0]
+                    if len(invocation_attempts) == 1:
+                        experiment_id, attempt_id, _ = invocation_attempts[0]
                         registry.finish_trial(
-                            experiment_id=event["experiment_id"],
-                            attempt_id=event["attempt_id"],
+                            experiment_id=experiment_id,
+                            attempt_id=attempt_id,
                             terminal_status="runner_error",
                             failure_code=type(exc).__name__,
                             execution_id=execution["execution_id"],
