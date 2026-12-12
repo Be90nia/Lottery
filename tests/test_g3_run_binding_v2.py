@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from lottery.execution_context import execution_context_from_env
-from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentApprovalError, ExperimentRegistry, _execution_binding_expectations
+from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentApprovalError, ExperimentRegistry, ExperimentRegistryError, _execution_binding_expectations
 from scripts import run_subset_rolling_origin as runner
 from lottery.subset_model.artifact import canonicalize
 from lottery.subset_model.rolling_origin_ledger import (
@@ -567,6 +567,8 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                     experiment_id=registration["experiment_id"],
                     spec_sha256=registration["spec_sha256"],
                 )
+            with self.assertRaises(ExperimentRegistryError):
+                registry.verification_snapshot()
 
     def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
         def raising_verifier(receipt, expected):
