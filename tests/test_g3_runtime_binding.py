@@ -494,7 +494,10 @@ class G3RuntimeBindingTests(unittest.TestCase):
     def test_duplicate_invocation_does_not_terminalize_a_prior_running_attempt(self):
         registry, binding = self.start_binding()
         before = registry.verification_snapshot()
-        with self.assertRaises(Exception):
+        with patch.object(
+            runner, "_evaluate_zone",
+            side_effect=RuntimeError("stop duplicate invocation before evaluation"),
+        ), self.assertRaisesRegex(RuntimeError, "stop duplicate invocation"):
             runner.run(
                 Path("data/processed/draws-20261118.jsonl"),
                 self.output_path,
