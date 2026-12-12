@@ -380,7 +380,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
                 runner.subprocess,
                 "run",
-                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+                return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
             ):
                 _, binding = runner._start_confirmatory_registered_execution(
                     registry.root, registration["experiment_id"], trial_id,
@@ -458,10 +458,10 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 "evaluation_run_id": "lot055-v2-integration-fixture",
             }]
             output_payloads = {
-                "target-score-ledger.jsonl": b"".join(canonicalize(row) + b"\\n" for row in target_records),
-                "model-artifacts.jsonl": b"".join(canonicalize(row) + b"\\n" for row in artifact_records),
-                "model-artifact-provenance.jsonl": b"".join(canonicalize(row) + b"\\n" for row in provenance_records),
-                "subset-model-rolling-origin.json": canonicalize({"fixture": "v2"}) + b"\\n",
+                "target-score-ledger.jsonl": b"".join(canonicalize(row) + b"\n" for row in target_records),
+                "model-artifacts.jsonl": b"".join(canonicalize(row) + b"\n" for row in artifact_records),
+                "model-artifact-provenance.jsonl": b"".join(canonicalize(row) + b"\n" for row in provenance_records),
+                "subset-model-rolling-origin.json": canonicalize({"fixture": "v2"}) + b"\n",
             }
             for filename, raw in output_payloads.items():
                 (output_dir / filename).write_bytes(raw)
@@ -524,7 +524,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 },
             }
             manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(manifest)).hexdigest()
-            (output_dir / "run_manifest.json").write_bytes(canonicalize(manifest) + b"\\n")
+            (output_dir / "run_manifest.json").write_bytes(canonicalize(manifest) + b"\n")
 
             receipt = runner._finish_registered_execution(registry, binding, output_path)
             replay = registry.verification_snapshot()
