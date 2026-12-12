@@ -89,6 +89,29 @@ class FileSystemObjectStoreTests(unittest.TestCase):
                 execution_id="not-a-digest",
             )
 
+    def test_verify_commit_independently_resolves_stage_validation_and_object_bytes(self):
+        staged, committed = self.stage_validate_commit(key="verify-commit-v1")
+        verified = self.store.verify_commit(
+            operation_id=staged["operation_id"],
+            expected_content_sha256=staged["content_sha256"],
+        )
+        self.assertEqual(verified, committed)
+        with self.assertRaises(StorageError):
+            self.store.verify_commit(
+                operation_id=staged["operation_id"],
+                expected_content_sha256="0" * 64,
+            )
+
+    def test_verify_commit_rejects_tampered_committed_object_bytes(self):
+        staged, _ = self.stage_validate_commit(key="verify-commit-tamper-v1")
+        object_path = self.store._object_path(staged["content_sha256"])
+        object_path.write_bytes(b"tampered committed bytes")
+        with self.assertRaises(StorageError):
+            self.store.verify_commit(
+                operation_id=staged["operation_id"],
+                expected_content_sha256=staged["content_sha256"],
+            )
+
     def test_commit_requires_validation_and_pointer_is_cas_published(self):
         staged = self.store.stage(
             idempotency_key="inventory-1",
