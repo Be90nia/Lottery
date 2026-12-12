@@ -28,7 +28,7 @@ def protocol_spec() -> dict:
     snapshot = sha("frozen-snapshot")
     targets = sha("frozen-target-manifest")
     family = ["candidate_vs_uniform:front", "candidate_vs_uniform:back"]
-    return {
+    spec = {
         "schema": EXPERIMENT_SCHEMA_V2,
         "experiment_name": "prospective-lot055-v1",
         "experiment_class": "confirmatory",
@@ -95,6 +95,14 @@ def protocol_spec() -> dict:
             "outcomes_observed_at_registration": False,
         },
     }
+    seed_contract = {
+        "bootstrap_seed": spec["lot055_protocol"]["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": spec["lot055_protocol"]["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": spec["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    spec["seed_commitment_sha256"] = hashlib.sha256(canonicalize(seed_contract)).hexdigest()
+    return spec
+
 
 
 class G3ProtocolProjectionTests(unittest.TestCase):
