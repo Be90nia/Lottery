@@ -821,6 +821,7 @@ class ExperimentRegistry:
         expected_repository_id: str | None = None,
         expected_workflow_id: int | None = None,
         expected_workflow_path: str | None = None,
+        approval_verifier: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
     ) -> dict[str, Any]:
         if not _is_sha(experiment_id):
             raise ExperimentRegistryError("experiment_id is malformed")
@@ -855,6 +856,39 @@ class ExperimentRegistry:
             allowed = {_sha(canonicalize(x)) for x in spec["trial_plan"]}
             if config_hash not in allowed:
                 raise ExperimentRegistryError("trial configuration was not included in the immutable preregistration")
+            if (spec.get("schema") == EXPERIMENT_SCHEMA_V2
+                    and spec.get("experiment_class") == "confirmatory"):
+                if execution_context is None:
+                    raise ExperimentApprovalError("confirmatory v2 trial start requires a validated workflow execution context")
+                if not callable(approval_verifier):
+                    raise ExperimentApprovalError("confirmatory v2 trial start requires a protected runtime approval verifier")
+                registration = experiment["registration"]
+                approval_hash = registration.get("approval_sha256")
+                approval_receipt = self.load_approval_receipt(
+                    approval_hash,
+                    experiment_id=experiment_id,
+                    spec_sha256=registration.get("spec_sha256"),
+                )
+                approval_expectations = {
+                    "policy": "LOT-064-confirmatory-v1",
+                    "experiment_id": experiment_id,
+                    "spec_sha256": registration["spec_sha256"],
+                    "lot055_protocol_sha256": _sha(canonicalize(spec["lot055_protocol"])),
+                    "trial_id": config_hash,
+                    "approval_disposition": "protected_approval",
+                    "execution_id": execution_context["execution_id"],
+                    "execution_context": execution_context,
+                }
+                try:
+                    approval_verified = approval_verifier(approval_receipt, approval_expectations)
+                except Exception as exc:
+                    raise ExperimentApprovalError(
+                        "protected runtime approval verifier failed; confirmatory trial denied"
+                    ) from exc
+                if approval_verified is not True:
+                    raise ExperimentApprovalError(
+                        "protected runtime approval verifier rejected or could not determine approval"
+                    )
             if attempt_id in experiment["attempts"]:
                 existing = experiment["attempts"][attempt_id]
                 if (existing["config_sha256"] == config_hash
