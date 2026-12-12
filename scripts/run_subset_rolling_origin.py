@@ -22,6 +22,7 @@ from typing import Callable
 
 from lottery.backtest import _probabilities
 from lottery.execution_context import execution_context_from_env
+from lottery.ledger_lock import ledger_lock
 from lottery.experiment_registry import EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2, ExperimentRegistry
 from lottery.g3_protocol import project_lot055_preregistration
 from lottery.storage import FileSystemObjectStore
@@ -1489,7 +1490,8 @@ def run(
                 )
                 registry = ExperimentRegistry(registry_root_for_run)
                 if baseline_event_count is not None:
-                    events = registry._read_events()
+                    with ledger_lock(registry.events_path):
+                        events = registry._read_events()
                     invocation_starts = [
                         event for event in events[baseline_event_count:]
                         if event.get("event_type") == "trial_started"
