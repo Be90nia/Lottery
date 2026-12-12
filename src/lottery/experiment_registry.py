@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from .execution_context import ExecutionContextError, validate_execution_context
 from .ledger_lock import ledger_lock
-from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
+from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError, verify_artifact
 from .storage import FileSystemObjectStore, StorageError
 
 
@@ -1323,6 +1323,14 @@ class ExperimentRegistry:
                     or re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id) is None
                     or artifact_id in artifact_ids):
                 raise ExperimentRegistryError("LOT-065 model artifact IDs are malformed or duplicated")
+            try:
+                verified_artifact = verify_artifact(canonicalize(record))
+            except ArtifactValidationError as exc:
+                raise ExperimentRegistryError(
+                    "LOT-065 model artifact bytes fail schema/content-address verification"
+                ) from exc
+            if verified_artifact.get("artifact_id") != artifact_id:
+                raise ExperimentRegistryError("LOT-065 model artifact content ID differs from its ledger identity")
             artifact_ids.add(artifact_id)
 
         target_ids_by_pair: dict[tuple[str, str], set[str]] = {pair: set() for pair in model_pairs}
