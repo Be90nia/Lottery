@@ -17,13 +17,13 @@ No confirmatory admission may be enabled until the controls below exist and are 
 
 Separate three objects and three responsibilities:
 
-1. **Approval receipt (untrusted data):** immutable canonical JSON stored by digest. It contains the exact experiment/spec/protocol digests, signer key ID, signer role claim, policy version, issued-at, not-before, expiry, nonce, and signature. Registry contents never define trusted keys or policy.
-2. **Trust bundle (trusted configuration):** signer public keys, allowed roles, active policy version, revocation state, and clock-skew limits. It must be provisioned outside the registry, dispatch inputs, checked-out branch, and ordinary workflow artifacts. Production trust-bundle changes require protected repository/environment administration and review.
-3. **Runtime verifier (trusted code path):** loads the trust bundle from the protected execution boundary, resolves the receipt by its digest, re-hashes the exact canonical bytes, verifies the signature over a domain-separated canonical payload, and enforces signer authorization, policy version, validity interval, nonce/replay policy, and revocation.
+1. **Approval receipt (untrusted data):** immutable canonical JSON stored by digest. It binds the exact experiment/spec/LOT-055 protocol digests and carries the approval claims required by the selected protected policy (approver identity/role or an equivalent trusted approval reference, policy version, issue time and expiry where applicable). Registry contents never define the trusted policy.
+2. **Protected verifier configuration (trusted boundary):** an adapter and policy supplied by the protected execution environment, not by registry data, workflow-dispatch inputs, or the checked-out PR branch. The concrete verifier may use a protected GitHub Environment approval, an externally verified approval record, or a signature/key mechanism if the deployment threat model requires it. A user-facing identity system or mandatory KMS is not an MVP prerequisite; do not introduce one merely to satisfy this contract.
+3. **Runtime verifier (trusted code path):** resolves the receipt by its digest, re-hashes the exact canonical bytes, and asks the protected verifier to authenticate the approval and enforce the applicable approver role, policy version, validity/expiry and revocation rules. The trust root and policy must not be caller-controlled. A plain boolean callback supplied by an untrusted caller is not a protected verifier.
 
-The verifier returns a structured, non-ambiguous decision containing receipt digest, signer key ID, role, policy version, verification timestamp, and policy-bundle digest. It must not return PASS for unavailable, malformed, stale, revoked, unsupported, or indeterminate state.
+The verifier returns a structured, non-ambiguous decision containing receipt digest, approval principal/reference, effective role or policy decision, policy version, verification timestamp and trust-configuration identity. It must not return PASS for unavailable, malformed, stale, revoked, unsupported, or indeterminate state.
 
-The cryptographic primitive and serialization must be pinned and specified in code, not negotiated by the receipt. Prefer an audited signature implementation already available in the repository's approved runtime; do not add an unpinned runtime dependency or silently fall back to hash-only checks. Test keys are isolated and categorically rejected by production trust configuration.
+Use the repository's existing dependency-free offline MVP wherever possible. Add cryptographic primitives, signer-key management or KMS only if the chosen protected approval mechanism requires them and the threat model justifies them. Never silently treat a SHA-256 receipt digest as authentication. Test trust configuration must be isolated from production.
 
 ## 3. Admission sequence
 
@@ -32,7 +32,7 @@ The confirmatory path must execute this order:
 1. Validate trusted GitHub execution context and protected workflow/environment identity.
 2. Replay the append-only registry and validate registration/spec/protocol hashes.
 3. Resolve the exact approval receipt by `approval_sha256`; verify canonical bytes and digest.
-4. Verify signature and all policy claims against the externally provisioned trust bundle.
+4. Authenticate the approval through the protected verifier and evaluate all applicable policy claims against its externally provisioned trust configuration.
 5. Re-check exact `experiment_id`, `spec_sha256`, LOT-055 protocol digest, trial-plan digest, signer role, policy version, expiry and revocation.
 6. Validate frozen snapshot digest, cutoff, exact target IDs and target-manifest digest.
 7. Immediately before `start_trial`, re-run the protected verifier (or validate a short-lived verifier attestation bound to this execution ID and all digests). No scoring, checkpoint creation, or trial-start event may precede this step.
@@ -43,7 +43,7 @@ Any failure at steps 1–7 must leave the registry event-chain head and event co
 ## 4. GitHub Actions boundary
 
 - Keep retrospective exploratory v1 execution on its existing compatibility path; it must never be treated as confirmatory.
-- Confirmatory evaluation must be a separate job/workflow path tied to a protected ref and a protected GitHub Environment with required reviewers. The environment gate is a job-start gate, not by itself proof of the receipt signer; the runtime signature verifier remains mandatory.
+- Confirmatory evaluation must be a separate job/workflow path tied to a protected ref and protected execution boundary. A GitHub Environment with required reviewers may provide a job-start gate, but it must be explicitly linked to the approval receipt or paired with a protected verifier; merely declaring an environment does not prove that a particular receipt was approved.
 - Do not expose a dispatch input that selects an arbitrary registry path, approval, ref, branch, policy, trust bundle, or verifier implementation.
 - Validate event type, repository ID, workflow ID/path, ref, checked-out SHA, and environment identity before loading any approval material.
 - PR validation jobs must never receive the production trust bundle or enter the protected environment.
