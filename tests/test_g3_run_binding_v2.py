@@ -569,7 +569,10 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                 )
 
     def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
-        for verifier in (None, lambda receipt, expected: False):
+        def raising_verifier(receipt, expected):
+            raise RuntimeError("protected policy service unavailable")
+
+        for verifier in (None, lambda receipt, expected: False, raising_verifier):
             with self.subTest(verifier_available=verifier is not None), tempfile.TemporaryDirectory() as directory:
                 registry = ExperimentRegistry(Path(directory) / "experiment-registry")
                 spec, registration, trial_id = register_confirmatory_spec(registry)
