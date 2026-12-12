@@ -604,7 +604,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                     "run",
                     return_value=SimpleNamespace(stdout="a" * 40 + "\n"),
                 ):
-                    with self.assertRaisesRegex(ValueError, "protected runtime approval verifier"):
+                    with self.assertRaisesRegex(ExperimentApprovalError, "protected runtime approval verifier"):
                         runner._start_confirmatory_registered_execution(
                             registry.root, registration["experiment_id"], trial_id,
                             snapshot_rows(), spec["training_snapshot_sha256"],
