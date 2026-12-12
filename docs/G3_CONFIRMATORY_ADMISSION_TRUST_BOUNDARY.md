@@ -23,6 +23,8 @@ Separate three objects and three responsibilities:
 
 The verifier returns a structured, non-ambiguous decision containing receipt digest, approval principal/reference, effective role or policy decision, policy version, verification timestamp and trust-configuration identity. It must not return PASS for unavailable, malformed, stale, revoked, unsupported, or indeterminate state.
 
+**Current implementation limitation:** the runner's injected callback currently gates on literal `True` and does not yet persist a structured verification attestation in the trial-start event/run receipt. This is not sufficient for the final audit contract. Before wiring the protected adapter or enabling confirmatory execution, extend the result to a closed attestation schema and bind its digest, verifier/policy identity, principal/role and verification time to the append-only trial-start event and downstream run receipt. Until then the CLI remains unable to admit confirmatory runs.
+
 Use the repository's existing dependency-free offline MVP wherever possible. Add cryptographic primitives, signer-key management or KMS only if the chosen protected approval mechanism requires them and the threat model justifies them. Never silently treat a SHA-256 receipt digest as authentication. Test trust configuration must be isolated from production.
 
 ## 3. Admission sequence
