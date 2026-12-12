@@ -1150,6 +1150,12 @@ class ExperimentRegistry:
                 stage = parse_json_strict(stage_raw)
                 validation = parse_json_strict(validation_raw)
                 commit = parse_json_strict(commit_raw)
+                independently_verified_commit = store.verify_commit(
+                    operation_id=operation_id,
+                    expected_content_sha256=entry["content_sha256"],
+                )
+                if independently_verified_commit != commit:
+                    raise StorageError("independent LOT-065 commit verifier returned a different receipt")
                 pointer = store.read_pointer(entry["pointer_name"])
                 object_raw = store._verify_bytes(
                     store._object_path(entry["content_sha256"]),
