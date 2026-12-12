@@ -7,6 +7,7 @@ from pathlib import Path
 from lottery.experiment_registry import (
     EVENT_SCHEMA,
     EXPERIMENT_SCHEMA,
+    EXPERIMENT_SCHEMA_V2,
     ExperimentApprovalError,
     ExperimentRegistry,
     ExperimentRegistryError,
@@ -75,6 +76,50 @@ def experiment_spec(*, experiment_class="confirmatory", parent=None, outcomes_ob
         "population_claim": "pooled",
         "population_evidence_sha256": None,
     }
+
+
+def g3_v2_spec():
+    spec = experiment_spec()
+    spec["schema"] = EXPERIMENT_SCHEMA_V2
+    spec["multiplicity_family"] = [
+        "candidate_vs_uniform:front", "candidate_vs_uniform:back"
+    ]
+    spec["lot055_protocol"] = {
+        "schema": "lottery.g3-protocol-contract/v1",
+        "protocol_id": "LOT-055-v1",
+        "snapshot_sha256": spec["training_snapshot_sha256"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "model_ids": {
+            "candidate": "exponential_family",
+            "uniform": "uniform",
+            "expanding": "expanding",
+            "ewma": "ewma",
+        },
+        "bootstrap_replicates": 1000,
+        "block_length": 50,
+        "bootstrap_seed": 20261118,
+        "bootstrap_seeds_by_zone": {
+            "front": 20261118,
+            "back": 20261119,
+        },
+        "bootstrap_seeds_by_zone_and_comparison": {
+            "front": {"uniform": 20261118, "expanding": 20261119, "ewma": 20261120},
+            "back": {"uniform": 20261119, "expanding": 20261120, "ewma": 20261121},
+        },
+        "multiplicity_family": list(spec["multiplicity_family"]),
+        "alpha": 0.05,
+        "calibration_method": "marginal-inclusion-ece-10-bin-v1",
+        "calibration_tolerance": 0.05,
+        "holdout_accessed": False,
+        "outcomes_observed_at_registration": False,
+    }
+    seed_contract = {
+        "bootstrap_seed": spec["lot055_protocol"]["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": spec["lot055_protocol"]["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": spec["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    spec["seed_commitment_sha256"] = hashlib.sha256(canonicalize(seed_contract)).hexdigest()
+    return spec
 
 
 class ExperimentRegistryTests(unittest.TestCase):
@@ -660,6 +705,64 @@ class ExperimentRegistryTests(unittest.TestCase):
         self.registry.events_path.write_bytes(raw.replace(b"trial_started", b"trial_corrupt", 1))
         with self.assertRaisesRegex(ExperimentRegistryError, "hash chain failed"):
             self.registry.snapshot()
+
+
+    def test_lot055_protocol_v2_is_closed_and_content_addressed(self):
+        spec = g3_v2_spec()
+        registered = self.register_confirmatory(spec)
+        expected_id = hashlib.sha256(canonicalize(spec)).hexdigest()
+        self.assertEqual(registered["experiment_id"], expected_id)
+        replay = self.registry.verification_snapshot()
+        stored = replay["experiments"][expected_id]["registration"]["spec"]
+        self.assertEqual(stored, spec)
+        self.assertEqual(stored["lot055_protocol"]["snapshot_sha256"], spec["training_snapshot_sha256"])
+
+        changed = g3_v2_spec()
+        changed["training_snapshot_sha256"] = digest("different-frozen-snapshot")
+        changed["lot055_protocol"]["snapshot_sha256"] = changed["training_snapshot_sha256"]
+        changed_id = hashlib.sha256(canonicalize(changed)).hexdigest()
+        self.assertNotEqual(changed_id, expected_id)
+        self.assertNotEqual(self.register_confirmatory(changed)["experiment_id"], expected_id)
+
+    def test_lot055_protocol_v2_rejects_unbound_or_mutated_protocol_fields(self):
+        mutations = (
+            ("protocol_id", lambda s: s["lot055_protocol"].update(protocol_id="LOT-055-v2")),
+            ("snapshot", lambda s: s["lot055_protocol"].update(snapshot_sha256=digest("other"))),
+            ("target", lambda s: s["lot055_protocol"].update(target_manifest_sha256=digest("other"))),
+            ("model_ids", lambda s: s["lot055_protocol"]["model_ids"].update(candidate="other")),
+            ("bootstrap_replicates", lambda s: s["lot055_protocol"].update(bootstrap_replicates=999)),
+            ("block_length", lambda s: s["lot055_protocol"].update(block_length=49)),
+            ("bootstrap_seed", lambda s: s["lot055_protocol"].update(bootstrap_seed=7)),
+            ("seed_commitment", lambda s: s.update(seed_commitment_sha256=digest("wrong-seed-commitment"))),
+            ("zone_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone"].update(front=1)),
+            ("comparison_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"]["front"].update(ewma=1)),
+            ("multiplicity", lambda s: s["lot055_protocol"]["multiplicity_family"].append("unregistered")),
+            ("root_multiplicity", lambda s: s.update(multiplicity_family=["different-family"])),
+            ("alpha", lambda s: s["lot055_protocol"].update(alpha=0.10)),
+            ("calibration_method", lambda s: s["lot055_protocol"].update(calibration_method="posthoc")),
+            ("calibration_tolerance", lambda s: s["lot055_protocol"].update(calibration_tolerance=0.10)),
+            ("holdout", lambda s: s["lot055_protocol"].update(holdout_accessed=True)),
+            ("outcomes", lambda s: s["lot055_protocol"].update(outcomes_observed_at_registration=True)),
+            ("unknown_field", lambda s: s["lot055_protocol"].update(unreviewed=True)),
+        )
+        for label, mutate in mutations:
+            with self.subTest(field=label):
+                spec = g3_v2_spec()
+                mutate(spec)
+                with self.assertRaises(ExperimentRegistryError):
+                    self.registry.register_experiment(spec, actor="test-suite")
+
+    def test_lot055_protocol_v2_cannot_relabel_retrospective_or_exploratory_work(self):
+        retrospective = g3_v2_spec()
+        retrospective["outcomes_observed"] = True
+        retrospective["lot055_protocol"]["outcomes_observed_at_registration"] = True
+        with self.assertRaisesRegex(ExperimentRegistryError, "must be exploratory"):
+            self.registry.register_experiment(retrospective, actor="test-suite")
+
+        exploratory = g3_v2_spec()
+        exploratory["experiment_class"] = "exploratory"
+        with self.assertRaisesRegex(ExperimentRegistryError, "prospectively registered"):
+            self.registry.register_experiment(exploratory, actor="test-suite")
 
 
 if __name__ == "__main__":

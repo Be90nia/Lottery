@@ -22,6 +22,8 @@ from .storage import FileSystemObjectStore, StorageError
 
 
 EXPERIMENT_SCHEMA = "lottery.experiment-preregistration/v1"
+EXPERIMENT_SCHEMA_V2 = "lottery.experiment-preregistration/v2"
+G3_PROTOCOL_SCHEMA = "lottery.g3-protocol-contract/v1"
 EVENT_SCHEMA = "lottery.experiment-event/v1"
 CONFIRMATORY_BOOTSTRAP_REPLICATES = 1000
 CONFIRMATORY_BLOCK_LENGTH = 50
@@ -136,6 +138,81 @@ def _read_canonical(path: Path) -> dict[str, Any]:
     return value
 
 
+def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
+    """Validate the complete LOT-055 contract committed before confirmatory execution."""
+    contract = spec["lot055_protocol"]
+    required = {
+        "schema", "protocol_id", "snapshot_sha256", "target_manifest_sha256",
+        "model_ids", "bootstrap_replicates", "block_length", "bootstrap_seed",
+        "bootstrap_seeds_by_zone", "bootstrap_seeds_by_zone_and_comparison",
+        "multiplicity_family", "alpha", "calibration_method",
+        "calibration_tolerance", "holdout_accessed",
+        "outcomes_observed_at_registration",
+    }
+    if not isinstance(contract, dict) or set(contract) != required:
+        raise ExperimentRegistryError("LOT-055 protocol contract fields do not match the closed schema")
+    if contract["schema"] != G3_PROTOCOL_SCHEMA or contract["protocol_id"] != "LOT-055-v1":
+        raise ExperimentRegistryError("unsupported LOT-055 protocol contract version")
+    if (contract["snapshot_sha256"] != spec["training_snapshot_sha256"]
+            or contract["target_manifest_sha256"] != spec["target_manifest_sha256"]):
+        raise ExperimentRegistryError("LOT-055 snapshot/target identity differs from immutable experiment spec")
+    expected_models = {
+        "candidate": "exponential_family",
+        "uniform": "uniform",
+        "expanding": "expanding",
+        "ewma": "ewma",
+    }
+    if (not isinstance(contract["model_ids"], dict)
+            or set(contract["model_ids"]) != set(expected_models)
+            or contract["model_ids"] != expected_models
+            or spec["model_family"] != "complete_subset_exponential"
+            or spec["zone"] != "joint"
+            or spec["primary_metric"] != "exact_set_nll"):
+        raise ExperimentRegistryError("LOT-055 model/zone/primary-metric contract is invalid")
+    if (type(contract["bootstrap_replicates"]) is not int
+            or contract["bootstrap_replicates"] != spec["bootstrap_replicates"]
+            or contract["bootstrap_replicates"] != CONFIRMATORY_BOOTSTRAP_REPLICATES
+            or type(contract["block_length"]) is not int
+            or contract["block_length"] != spec["block_length"]
+            or contract["block_length"] != CONFIRMATORY_BLOCK_LENGTH
+            or type(contract["bootstrap_seed"]) is not int
+            or contract["bootstrap_seed"] != 20261118):
+        raise ExperimentRegistryError("LOT-055 bootstrap contract differs from immutable experiment spec")
+    expected_zone_seeds = {"front": 20261118, "back": 20261119}
+    expected_comparison_seeds = {
+        "front": {"uniform": 20261118, "expanding": 20261119, "ewma": 20261120},
+        "back": {"uniform": 20261119, "expanding": 20261120, "ewma": 20261121},
+    }
+    if (contract["bootstrap_seeds_by_zone"] != expected_zone_seeds
+            or contract["bootstrap_seeds_by_zone_and_comparison"] != expected_comparison_seeds
+            or any(type(value) is not int for value in contract["bootstrap_seeds_by_zone"].values())
+            or any(type(value) is not int for zone in contract["bootstrap_seeds_by_zone_and_comparison"].values()
+                   for value in zone.values())):
+        raise ExperimentRegistryError("LOT-055 bootstrap seed schedule is invalid")
+    expected_family = ["candidate_vs_uniform:front", "candidate_vs_uniform:back"]
+    if (contract["multiplicity_family"] != expected_family
+            or spec["multiplicity_family"] != expected_family):
+        raise ExperimentRegistryError("LOT-055 multiplicity family differs from the registered hypothesis family")
+    if (type(contract["alpha"]) not in (int, float) or contract["alpha"] != 0.05
+            or contract["calibration_method"] != "marginal-inclusion-ece-10-bin-v1"
+            or type(contract["calibration_tolerance"]) not in (int, float)
+            or contract["calibration_tolerance"] != 0.05):
+        raise ExperimentRegistryError("LOT-055 alpha/calibration contract is invalid")
+    if (contract["holdout_accessed"] is not False
+            or contract["outcomes_observed_at_registration"] is not False
+            or spec["holdout_accessed"] is not False
+            or spec["outcomes_observed"] is not False
+            or spec["experiment_class"] != "confirmatory"):
+        raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered and holdout-free")
+    seed_contract = {
+        "bootstrap_seed": contract["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": contract["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": contract["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    if spec["seed_commitment_sha256"] != _sha(canonicalize(seed_contract)):
+        raise ExperimentRegistryError("LOT-055 seed commitment does not match the immutable protocol seed schedule")
+
+
 def _validate_spec(spec: dict[str, Any]) -> None:
     required = {
         "schema", "experiment_name", "experiment_class", "parent_experiment_id",
@@ -147,10 +224,15 @@ def _validate_spec(spec: dict[str, Any]) -> None:
         "seed_commitment_sha256", "holdout_accessed", "outcomes_observed",
         "population_claim", "population_evidence_sha256",
     }
-    if not isinstance(spec, dict) or set(spec) != required:
-        raise ExperimentRegistryError("experiment specification fields do not match the closed preregistration schema")
-    if spec["schema"] != EXPERIMENT_SCHEMA:
+    if not isinstance(spec, dict):
+        raise ExperimentRegistryError("experiment specification must be an object")
+    schema = spec.get("schema")
+    if schema == EXPERIMENT_SCHEMA_V2:
+        required = required | {"lot055_protocol"}
+    elif schema != EXPERIMENT_SCHEMA:
         raise ExperimentRegistryError("unsupported experiment preregistration schema")
+    if set(spec) != required:
+        raise ExperimentRegistryError("experiment specification fields do not match the closed preregistration schema")
     for field in ("experiment_name", "hypothesis", "model_family", "population_key", "primary_metric"):
         if not isinstance(spec[field], str) or not spec[field].strip():
             raise ExperimentRegistryError(f"{field} must be a non-empty string")
@@ -207,6 +289,8 @@ def _validate_spec(spec: dict[str, Any]) -> None:
     parent = spec["parent_experiment_id"]
     if parent is not None and not _is_sha(parent):
         raise ExperimentRegistryError("parent_experiment_id must be null or a content-addressed experiment ID")
+    if schema == EXPERIMENT_SCHEMA_V2:
+        _validate_g3_protocol_contract(spec)
 
 
 class ExperimentRegistry:
