@@ -101,6 +101,8 @@ class FileSystemObjectStoreTests(unittest.TestCase):
                 operation_id=staged["operation_id"],
                 expected_content_sha256="0" * 64,
             )
+        with self.assertRaises(StorageError):
+            self.store.verify_commit(operation_id="not-a-sha")
 
     def test_verify_commit_rejects_tampered_committed_object_bytes(self):
         staged, _ = self.stage_validate_commit(key="verify-commit-tamper-v1")
