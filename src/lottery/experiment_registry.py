@@ -714,6 +714,26 @@ class ExperimentRegistry:
                 ),
             }
 
+    def load_approval_receipt(
+        self, approval_sha256: str, *, experiment_id: str, spec_sha256: str,
+    ) -> dict[str, Any]:
+        """Resolve and re-verify the exact immutable approval receipt bytes."""
+        if not _is_sha(approval_sha256):
+            raise ExperimentApprovalError("approval receipt digest is malformed")
+        if not _is_sha(experiment_id) or spec_sha256 != experiment_id:
+            raise ExperimentApprovalError("approval receipt expected experiment/spec identity is invalid")
+        path = self._approval_path(approval_sha256)
+        try:
+            raw = path.read_bytes()
+            receipt = _read_canonical(path)
+        except (OSError, ExperimentRegistryError) as exc:
+            raise ExperimentApprovalError("protected approval receipt is missing or invalid") from exc
+        if (_sha(raw) != approval_sha256
+                or receipt.get("experiment_id") != experiment_id
+                or receipt.get("spec_sha256") != spec_sha256):
+            raise ExperimentApprovalError("protected approval receipt digest or experiment binding mismatch")
+        return receipt
+
     def register_experiment(
         self,
         spec: dict[str, Any],
