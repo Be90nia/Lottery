@@ -285,6 +285,8 @@ class FileSystemObjectStore:
     ) -> dict[str, Any]:
         """Independently resolve a commit receipt to validated staged and committed bytes."""
         operation_id = _safe_name(operation_id, "operation_id")
+        if re.fullmatch(r"[0-9a-f]{64}", operation_id) is None:
+            raise StorageError("operation_id must be the SHA-256 idempotency digest")
         operation_path = self._operation_path(operation_id)
         validation_path = self._validation_path(operation_id)
         commit_path = self._commit_path(operation_id)
