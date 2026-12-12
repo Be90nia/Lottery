@@ -491,6 +491,23 @@ class G3RuntimeBindingTests(unittest.TestCase):
             "161a14dc087702780917ec020685f6c85f696e7f90f607d1ede9959abc8cb8c2",
         )
 
+    def test_duplicate_invocation_does_not_terminalize_a_prior_running_attempt(self):
+        registry, binding = self.start_binding()
+        before = registry.verification_snapshot()
+        with self.assertRaises(Exception):
+            runner.run(
+                Path("data/processed/draws-20261118.jsonl"),
+                self.output_path,
+                registry_root=self.registry_root,
+                registration_path=self.registration_path,
+                require_execution_binding=True,
+            )
+        after = registry.verification_snapshot()
+        attempt = after["experiments"][binding["experiment_id"]]["attempts"][binding["attempt_id"]]
+        self.assertEqual(after["event_count"], before["event_count"])
+        self.assertEqual(after["event_chain_head_sha256"], before["event_chain_head_sha256"])
+        self.assertEqual(attempt["status"], "running")
+
     def test_caught_runner_exception_terminalizes_started_attempt(self):
         registry, binding = self.start_binding()
         with patch.object(runner, "_run_impl", side_effect=RuntimeError("simulated runner failure")):
