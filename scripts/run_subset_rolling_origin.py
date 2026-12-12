@@ -22,7 +22,6 @@ from typing import Callable
 
 from lottery.backtest import _probabilities
 from lottery.execution_context import execution_context_from_env
-from lottery.ledger_lock import ledger_lock
 from lottery.experiment_registry import EXPERIMENT_SCHEMA, EXPERIMENT_SCHEMA_V2, ExperimentRegistry
 from lottery.g3_protocol import project_lot055_preregistration
 from lottery.storage import FileSystemObjectStore
