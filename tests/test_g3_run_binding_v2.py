@@ -372,6 +372,177 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             self.assertEqual(attempt["status"], "running")
             self.assertEqual(attempt["config_sha256"], trial_id)
 
+    def test_confirmatory_v2_run_commits_and_replays_all_lot065_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ExperimentRegistry(Path(directory) / "experiment-registry")
+            spec, registration, trial_id = register_confirmatory_spec(registry)
+            rows = snapshot_rows()
+            with patch.dict(os.environ, actions_environment(), clear=False), patch.object(
+                runner.subprocess,
+                "run",
+                return_value=SimpleNamespace(stdout="a" * 40 + "\\n"),
+            ):
+                _, binding = runner._start_confirmatory_registered_execution(
+                    registry.root, registration["experiment_id"], trial_id,
+                    rows, spec["training_snapshot_sha256"],
+                    approval_verifier=lambda receipt, expected: (
+                        receipt["experiment_id"] == expected["experiment_id"]
+                        and expected["trial_id"] == trial_id
+                        and expected["lot055_protocol_sha256"] == hashlib.sha256(
+                            canonicalize(spec["lot055_protocol"])
+                        ).hexdigest()
+                    ),
+                )
+
+            output_dir = Path(directory) / "outputs"
+            output_dir.mkdir()
+            output_path = output_dir / "subset-model-rolling-origin.json"
+            artifact_id = "sha256:" + digest("v2-test-artifact")
+            target_rows = rows[300:]
+            target_manifest_rows = [
+                {"target_draw_id": row["draw_id"], "target_draw_date": row["draw_date"]}
+                for row in target_rows
+            ]
+            model_pairs = [
+                {"zone": zone, "model_name": model_name}
+                for zone in ("front", "back")
+                for model_name in MODEL_ORDER
+            ]
+            target_records = []
+            for model in model_pairs:
+                for target in target_rows:
+                    uniform = model["model_name"] == "uniform"
+                    row = {
+                        "zone": model["zone"],
+                        "model_name": model["model_name"],
+                        "model_family": "uniform_analytic" if uniform else "test_model",
+                        "converged": uniform,
+                        "optimizer_solver_status": "analytic_closed_form" if uniform else "fit_failed",
+                        "target_draw_id": target["draw_id"],
+                        "target_draw_date": target["draw_date"],
+                        "training_last_draw_id": rows[299]["draw_id"],
+                        "training_row_count": 300,
+                        "training_dates_strictly_before_target": True,
+                        "terminal_status": "scored" if uniform else "fit_failed",
+                        "artifact_id": None if uniform else artifact_id,
+                        "diagnostic_ref": None if uniform else artifact_id,
+                        "experiment_id": binding["experiment_id"],
+                        "trial_id": binding["trial_id"],
+                        "registry_attempt_id": binding["attempt_id"],
+                        "execution_id": binding["execution_context"]["execution_id"],
+                        "approval_sha256": binding["approval_sha256"],
+                        "approval_required": True,
+                        "approval_disposition": "protected_approval",
+                        "lot055_protocol_sha256": binding["lot055_protocol_sha256"],
+                    }
+                    row["record_sha256"] = "sha256:" + hashlib.sha256(canonicalize(row)).hexdigest()
+                    target_records.append(row)
+
+            artifact_records = [{"artifact_id": artifact_id}]
+            provenance_records = [{
+                "schema": "lottery.model-artifact-provenance/v1",
+                "artifact_id": artifact_id,
+                "experiment_id": binding["experiment_id"],
+                "trial_id": binding["trial_id"],
+                "attempt_id": binding["attempt_id"],
+                "execution_id": binding["execution_context"]["execution_id"],
+                "approval_sha256": binding["approval_sha256"],
+                "approval_required": True,
+                "approval_disposition": "protected_approval",
+                "experiment_class": "confirmatory",
+                "legacy_parent_issue_url": None,
+                "legacy_child_registration_comment_url": None,
+                "legacy_child_registration_comment_sha256": None,
+                "parent_lineage_disposition": "new_confirmatory_root",
+                "lot055_protocol_sha256": binding["lot055_protocol_sha256"],
+                "evaluation_run_id": "lot055-v2-integration-fixture",
+            }]
+            output_payloads = {
+                "target-score-ledger.jsonl": b"".join(canonicalize(row) + b"\\n" for row in target_records),
+                "model-artifacts.jsonl": b"".join(canonicalize(row) + b"\\n" for row in artifact_records),
+                "model-artifact-provenance.jsonl": b"".join(canonicalize(row) + b"\\n" for row in provenance_records),
+                "subset-model-rolling-origin.json": canonicalize({"fixture": "v2"}) + b"\\n",
+            }
+            for filename, raw in output_payloads.items():
+                (output_dir / filename).write_bytes(raw)
+
+            manifest_binding = {
+                "schema": binding["schema"],
+                "experiment_id": binding["experiment_id"],
+                "spec_sha256": binding["spec_sha256"],
+                "approval_sha256": binding["approval_sha256"],
+                "approval_required": True,
+                "approval_disposition": "protected_approval",
+                "approval_disposition_reason": binding["approval_disposition_reason"],
+                "legacy_parent_issue_url": None,
+                "legacy_child_registration_comment_url": None,
+                "legacy_child_registration_comment_sha256": None,
+                "parent_lineage_disposition": "new_confirmatory_root",
+                "experiment_class": "confirmatory",
+                "trial_id": binding["trial_id"],
+                "registry_attempt_id": binding["attempt_id"],
+                "execution_id": binding["execution_context"]["execution_id"],
+                "execution_context": binding["execution_context"],
+                "lot055_protocol_sha256": binding["lot055_protocol_sha256"],
+            }
+            manifest = {
+                "run_id": "lot055-v2-integration-fixture",
+                "status": "complete_with_explicit_failures",
+                "confirmatory_eligible": False,
+                "experiment_id": binding["experiment_id"],
+                "experiment_class": "confirmatory",
+                "experiment_binding": manifest_binding,
+                "target_manifest": {
+                    "target_count_per_zone": len(target_rows),
+                    "first_target_draw_id": target_rows[0]["draw_id"],
+                    "last_target_draw_id": target_rows[-1]["draw_id"],
+                    "target_list_sha256": "sha256:" + hashlib.sha256(
+                        canonicalize({"targets": target_manifest_rows})
+                    ).hexdigest(),
+                },
+                "models": model_pairs,
+                "expected_target_record_count": len(target_records),
+                "actual_target_record_count": len(target_records),
+                "model_artifact_count": len(artifact_records),
+                "model_artifact_provenance_count": len(provenance_records),
+                "terminal_status_counts": {
+                    "scored": 4,
+                    "fit_failed": len(target_records) - 4,
+                },
+                "output_files": {
+                    filename: {
+                        "schema_version": {
+                            "target-score-ledger.jsonl": "lottery.target-score-ledger/v1",
+                            "model-artifacts.jsonl": "lottery.subset-probability-model/v1",
+                            "model-artifact-provenance.jsonl": "lottery.model-artifact-provenance/v1",
+                            "subset-model-rolling-origin.json": "lottery.g3-summary-report/v1",
+                        }[filename],
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                        "bytes": len(raw),
+                    }
+                    for filename, raw in output_payloads.items()
+                },
+            }
+            manifest["manifest_sha256"] = "sha256:" + hashlib.sha256(canonicalize(manifest)).hexdigest()
+            (output_dir / "run_manifest.json").write_bytes(canonicalize(manifest) + b"\\n")
+
+            receipt = runner._finish_registered_execution(registry, binding, output_path)
+            replay = registry.verification_snapshot()
+            attempt = replay["experiments"][binding["experiment_id"]]["attempts"][binding["attempt_id"]]
+            self.assertEqual(attempt["status"], "succeeded")
+            self.assertEqual(receipt["terminal_status"], "succeeded")
+            self.assertEqual(set(receipt["storage_receipts"]), {
+                "run_manifest.json", "target-score-ledger.jsonl", "model-artifacts.jsonl",
+                "model-artifact-provenance.jsonl", "subset-model-rolling-origin.json",
+            })
+            self.assertTrue(all(item["read_back_verified"] for item in receipt["storage_receipts"].values()))
+            self.assertEqual(receipt["approval_sha256"], registration["approval_sha256"])
+            self.assertEqual(receipt["event_chain_head_sha256"], replay["event_chain_head_sha256"])
+            self.assertEqual(
+                [event["event_type"] for event in registry._read_events()],
+                ["experiment_registered", "trial_started", "artifacts_committed", "trial_finished"],
+            )
+
     def test_confirmatory_runner_fails_closed_without_or_after_rejected_runtime_verifier(self):
         for verifier in (None, lambda receipt, expected: False):
             with self.subTest(verifier_available=verifier is not None), tempfile.TemporaryDirectory() as directory:
