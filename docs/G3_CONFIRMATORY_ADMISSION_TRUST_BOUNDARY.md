@@ -77,6 +77,7 @@ The positive integration fixture must use the existing `FileSystemObjectStore`, 
 - run the correct semantic validator (not merely bytes-only validation);
 - commit and verify the immutable commit receipt;
 - read back object bytes and verify digest, length and receipt cross-links;
+- verify every model-artifact JSON object against its closed schema and its own content-addressed `artifact_id`, not merely the containing JSONL digest;
 - verify that manifest, score ledger, model artifact and provenance records all resolve to the same experiment/trial/execution/protocol identities.
 
 A read-only G3 readiness projection must report per-gate PASS/FAIL/BLOCKED/UNKNOWN with exact evidence digests. Missing verifier, missing durable receipt, unresolved provenance, or incomplete denominator is BLOCKED/UNKNOWN, never PASS. It must not mutate experiment history or scientific acceptance thresholds.
