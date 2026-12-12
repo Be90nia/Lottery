@@ -226,6 +226,13 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
             or spec["experiment_class"] != "confirmatory"
             or spec["parent_experiment_id"] is not None):
         raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered as a new root and holdout-free")
+    seed_contract = {
+        "bootstrap_seed": contract["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": contract["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": contract["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    if spec["seed_commitment_sha256"] != _sha(canonicalize(seed_contract)):
+        raise ExperimentRegistryError("LOT-055 seed commitment does not match the immutable protocol seed schedule")
 
 
 def _validate_spec(spec: dict[str, Any]) -> None:
