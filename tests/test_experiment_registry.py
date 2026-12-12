@@ -126,6 +126,12 @@ def g3_v2_spec():
         "holdout_accessed": False,
         "outcomes_observed_at_registration": False,
     }
+    seed_contract = {
+        "bootstrap_seed": spec["lot055_protocol"]["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": spec["lot055_protocol"]["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": spec["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    spec["seed_commitment_sha256"] = hashlib.sha256(canonicalize(seed_contract)).hexdigest()
     return spec
 
 
@@ -740,6 +746,7 @@ class ExperimentRegistryTests(unittest.TestCase):
             ("bootstrap_replicates", lambda s: s["lot055_protocol"].update(bootstrap_replicates=999)),
             ("block_length", lambda s: s["lot055_protocol"].update(block_length=49)),
             ("bootstrap_seed", lambda s: s["lot055_protocol"].update(bootstrap_seed=7)),
+            ("seed_commitment", lambda s: s.update(seed_commitment_sha256=digest("wrong-seed-commitment"))),
             ("zone_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone"].update(front=1)),
             ("comparison_seed", lambda s: s["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"]["front"].update(ewma=1)),
             ("multiplicity", lambda s: s["lot055_protocol"]["multiplicity_family"].append("unregistered")),
