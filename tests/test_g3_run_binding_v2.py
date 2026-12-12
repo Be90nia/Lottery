@@ -124,7 +124,7 @@ def confirmatory_spec():
         "legacy_child_registration_comment_sha256": None,
         "parent_lineage_disposition": "new_confirmatory_root",
     }
-    return {
+    spec = {
         "schema": EXPERIMENT_SCHEMA_V2,
         "experiment_name": "prospective-lot055-confirmatory",
         "experiment_class": "confirmatory",
@@ -176,6 +176,13 @@ def confirmatory_spec():
             "outcomes_observed_at_registration": False,
         },
     }
+    seed_contract = {
+        "bootstrap_seed": spec["lot055_protocol"]["bootstrap_seed"],
+        "bootstrap_seeds_by_zone": spec["lot055_protocol"]["bootstrap_seeds_by_zone"],
+        "bootstrap_seeds_by_zone_and_comparison": spec["lot055_protocol"]["bootstrap_seeds_by_zone_and_comparison"],
+    }
+    spec["seed_commitment_sha256"] = hashlib.sha256(canonicalize(seed_contract)).hexdigest()
+    return spec
 
 
 def register_confirmatory_spec(registry):
