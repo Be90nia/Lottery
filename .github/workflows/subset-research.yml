@@ -33,6 +33,14 @@ concurrency:
 
 jobs:
   full-rolling-origin:
+    # workflow_dispatch is otherwise available on arbitrary refs. Keep this
+    # offline evaluator confined to its explicit research branch allowlist.
+    if: >-
+      (github.event_name == 'push' &&
+       contains(fromJSON('["feat/lot-055-preregistered-holm-inference","feat/lot-063-prospective-score-ledger","feat/lot-064-g3-runtime-binding-isolated"]'), github.ref_name))
+      ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/feat/lot-064-g3-runtime-binding-isolated')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -243,7 +251,7 @@ jobs:
           retention-days: 90
 
   reconcile:
-    if: always()
+    if: always() && needs.full-rolling-origin.result != 'skipped'
     needs: full-rolling-origin
     runs-on: ubuntu-latest
     permissions:

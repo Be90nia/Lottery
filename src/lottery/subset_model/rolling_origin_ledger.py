@@ -68,37 +68,25 @@ def _model_identity(zone: str, name: str, m: int, k: int,
     return family, _hash_object(config), schema
 
 
-def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
-                            output_path: Path, experiment_binding: dict | None = None) -> dict:
-    """Validate and write one row per model × zone × target, plus artifacts/manifest."""
-    if experiment_binding is not None:
-        required_binding = {
-            "experiment_id", "spec_sha256", "experiment_class", "approval_sha256",
-            "approval_required", "approval_disposition", "approval_disposition_reason",
-            "legacy_parent_issue_url", "legacy_child_registration_comment_url",
-            "legacy_child_registration_comment_sha256", "parent_lineage_disposition", "trial_id", "trial_config", "attempt_id",
-            "execution_context",
-        }
-        if not isinstance(experiment_binding, dict) or set(experiment_binding) != required_binding:
-            raise ValueError("experiment binding fields do not match the closed run-binding schema")
-        experiment_id = experiment_binding["experiment_id"]
-        if (not isinstance(experiment_id, str) or not re.fullmatch(r"[0-9a-f]{64}", experiment_id)
-                or experiment_binding["spec_sha256"] != experiment_id):
-            raise ValueError("experiment binding does not match a content-addressed registration")
-        trial_config = experiment_binding["trial_config"]
-        if not isinstance(trial_config, dict) or hashlib.sha256(canonicalize(trial_config)).hexdigest() != experiment_binding["trial_id"]:
-            raise ValueError("experiment binding trial_id does not match the preregistered configuration")
-        if not isinstance(experiment_binding["attempt_id"], str) or re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", experiment_binding["attempt_id"]
-        ) is None:
-            raise ValueError("experiment binding attempt_id is malformed")
-        approval_sha256 = experiment_binding["approval_sha256"]
-        if approval_sha256 is not None and (
-            not isinstance(approval_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", approval_sha256) is None
-        ):
-            raise ValueError("experiment binding approval digest is malformed")
+def _normalize_experiment_binding(experiment_binding: dict | None) -> dict | None:
+    if experiment_binding is None:
+        return None
+    if not isinstance(experiment_binding, dict):
+        raise ValueError("experiment binding must be an object")
+    legacy_fields = {
+        "experiment_id", "spec_sha256", "experiment_class", "approval_sha256",
+        "approval_required", "approval_disposition", "approval_disposition_reason",
+        "legacy_parent_issue_url", "legacy_child_registration_comment_url",
+        "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
+        "trial_id", "trial_config", "attempt_id", "execution_context",
+    }
+    schema = experiment_binding.get("schema")
+    if schema is None:
+        if set(experiment_binding) != legacy_fields:
+            raise ValueError("exploratory binding fields do not match the closed v1 run-binding schema")
         if experiment_binding["experiment_class"] != "exploratory":
-            raise ValueError("this G3 binding path is restricted to its exploratory child registration")
+            raise ValueError("v1 G3 run binding is restricted to retrospective exploratory registrations")
+        approval_sha256 = experiment_binding["approval_sha256"]
         if (experiment_binding["approval_required"] is not False
                 or approval_sha256 is not None
                 or experiment_binding["approval_disposition"] != "not_required_exploratory"
@@ -108,24 +96,83 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
         for field in ("legacy_parent_issue_url", "legacy_child_registration_comment_url",
                       "parent_lineage_disposition"):
             if not isinstance(experiment_binding[field], str) or not experiment_binding[field]:
-                raise ValueError(f"experiment binding {field} is required")
+                raise ValueError(f"exploratory G3 binding {field} is required")
         if re.fullmatch(r"[0-9a-f]{64}", experiment_binding["legacy_child_registration_comment_sha256"]) is None:
             raise ValueError("legacy child registration comment digest is malformed")
-        try:
-            execution_context = validate_execution_context(
-                experiment_binding["execution_context"],
-                expected_repository="Be90nia/Lottery",
-                expected_repository_id="1461523125",
-                expected_workflow_id=423307604,
-                expected_workflow_path=".github/workflows/subset-research.yml",
-            )
-        except ExecutionContextError as exc:
-            raise ValueError("experiment binding execution context is invalid") from exc
-        experiment_binding = {
-            **experiment_binding,
-            "execution_context": execution_context,
-            "execution_id": execution_context["execution_id"],
-        }
+    elif schema == "lottery.experiment-run-binding/v2":
+        required = legacy_fields | {"schema", "lot055_protocol_sha256"}
+        if set(experiment_binding) != required:
+            raise ValueError("confirmatory binding fields do not match the closed v2 run-binding schema")
+        approval_sha256 = experiment_binding["approval_sha256"]
+        if (experiment_binding["experiment_class"] != "confirmatory"
+                or experiment_binding["approval_required"] is not True
+                or not isinstance(approval_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", approval_sha256) is None
+                or experiment_binding["approval_disposition"] != "protected_approval"
+                or not isinstance(experiment_binding["approval_disposition_reason"], str)
+                or not experiment_binding["approval_disposition_reason"]):
+            raise ValueError("confirmatory G3 approval disposition is inconsistent")
+        if any(experiment_binding[field] is not None for field in (
+            "legacy_parent_issue_url", "legacy_child_registration_comment_url",
+            "legacy_child_registration_comment_sha256",
+        )) or experiment_binding["parent_lineage_disposition"] != "new_confirmatory_root":
+            raise ValueError("confirmatory v2 binding must use explicit new-root lineage, not legacy child references")
+        if re.fullmatch(r"[0-9a-f]{64}", experiment_binding["lot055_protocol_sha256"]) is None:
+            raise ValueError("confirmatory G3 protocol contract digest is malformed")
+    else:
+        raise ValueError("unsupported experiment run-binding schema")
+
+    experiment_id = experiment_binding["experiment_id"]
+    if (not isinstance(experiment_id, str) or re.fullmatch(r"[0-9a-f]{64}", experiment_id) is None
+            or experiment_binding["spec_sha256"] != experiment_id):
+        raise ValueError("experiment binding does not match a content-addressed registration")
+    trial_config = experiment_binding["trial_config"]
+    if not isinstance(trial_config, dict) or hashlib.sha256(canonicalize(trial_config)).hexdigest() != experiment_binding["trial_id"]:
+        raise ValueError("experiment binding trial_id does not match the preregistered configuration")
+    if not isinstance(experiment_binding["attempt_id"], str) or re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", experiment_binding["attempt_id"]
+    ) is None:
+        raise ValueError("experiment binding attempt_id is malformed")
+    if approval_sha256 is not None and (
+        not isinstance(approval_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", approval_sha256) is None
+    ):
+        raise ValueError("experiment binding approval digest is malformed")
+    if schema == "lottery.experiment-run-binding/v2":
+        if (
+            trial_config.get("zones") != ["front", "back"]
+            or trial_config.get("model_order") != list(MODEL_ORDER)
+            or not isinstance(trial_config.get("target_manifest_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", trial_config["target_manifest_sha256"]) is None
+        ):
+            raise ValueError("confirmatory trial config does not bind the complete LOT-055 target/model family")
+        for field in (
+            "approval_disposition", "approval_disposition_reason",
+            "legacy_parent_issue_url", "legacy_child_registration_comment_url",
+            "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
+        ):
+            if trial_config.get(field) != experiment_binding[field]:
+                raise ValueError(f"confirmatory trial config does not bind {field}")
+    try:
+        execution_context = validate_execution_context(
+            experiment_binding["execution_context"],
+            expected_repository="Be90nia/Lottery",
+            expected_repository_id="1461523125",
+            expected_workflow_id=423307604,
+            expected_workflow_path=".github/workflows/subset-research.yml",
+        )
+    except ExecutionContextError as exc:
+        raise ValueError("experiment binding execution context is invalid") from exc
+    return {
+        **experiment_binding,
+        "execution_context": execution_context,
+        "execution_id": execution_context["execution_id"],
+    }
+
+
+def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
+                            output_path: Path, experiment_binding: dict | None = None) -> dict:
+    """Validate and write one row per model × zone × target, plus artifacts/manifest."""
+    experiment_binding = _normalize_experiment_binding(experiment_binding)
     code_revision = result["code_commit"]
     snapshot_digest = result["snapshot_sha256"]
     expected_seed_schedule = {
@@ -256,6 +303,9 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
                                         "trial_id": experiment_binding["trial_id"],
                                         "attempt_id": experiment_binding["attempt_id"],
                                         "execution_id": experiment_binding["execution_id"],
+                                        **({
+                                            "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+                                        } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
                                         "approval_sha256": experiment_binding["approval_sha256"],
                                         "approval_required": experiment_binding["approval_required"],
                                         "approval_disposition": experiment_binding["approval_disposition"],
@@ -306,6 +356,9 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
                         "trial_id": experiment_binding["trial_id"],
                         "registry_attempt_id": experiment_binding["attempt_id"],
                         "execution_id": experiment_binding["execution_id"],
+                        **({
+                            "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+                        } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
                         "approval_sha256": experiment_binding["approval_sha256"],
                         "approval_required": experiment_binding["approval_required"],
                         "approval_disposition": experiment_binding["approval_disposition"],
@@ -366,8 +419,11 @@ def write_immutable_outputs(result: dict, rows: list[dict], snapshot_path: Path,
         "preregistration_revision": identity["preregistration_revision"],
         "experiment_registration_revision": identity["experiment_registration_revision"],
         "experiment_binding": ({
-            "schema": "lottery.experiment-run-binding/v1",
+            "schema": experiment_binding.get("schema", "lottery.experiment-run-binding/v1"),
             "experiment_id": experiment_binding["experiment_id"],
+            **({
+                "lot055_protocol_sha256": experiment_binding["lot055_protocol_sha256"]
+            } if experiment_binding.get("schema") == "lottery.experiment-run-binding/v2" else {}),
             "spec_sha256": experiment_binding["spec_sha256"],
             "approval_sha256": experiment_binding["approval_sha256"],
             "approval_required": experiment_binding["approval_required"],

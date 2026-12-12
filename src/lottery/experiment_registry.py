@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from .execution_context import ExecutionContextError, validate_execution_context
 from .ledger_lock import ledger_lock
-from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError
+from .subset_model.artifact import canonicalize, parse_json_strict, ArtifactValidationError, verify_artifact
 from .storage import FileSystemObjectStore, StorageError
 
 
@@ -96,6 +96,9 @@ def _execution_binding_expectations(
     ):
         if field in config:
             expected[field] = config[field]
+    if spec.get("schema") == EXPERIMENT_SCHEMA_V2:
+        expected["schema"] = "lottery.experiment-run-binding/v2"
+        expected["lot055_protocol_sha256"] = _sha(canonicalize(spec["lot055_protocol"]))
     return expected
 
 
@@ -193,6 +196,24 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
     if (contract["multiplicity_family"] != expected_family
             or spec["multiplicity_family"] != expected_family):
         raise ExperimentRegistryError("LOT-055 multiplicity family differs from the registered hypothesis family")
+    expected_trial_fields = {
+        "zones": ["front", "back"],
+        "model_order": ["uniform", "expanding", "ewma", "exponential_family"],
+        "target_manifest_sha256": spec["target_manifest_sha256"],
+        "approval_disposition": "protected_approval",
+        "legacy_parent_issue_url": None,
+        "legacy_child_registration_comment_url": None,
+        "legacy_child_registration_comment_sha256": None,
+        "parent_lineage_disposition": "new_confirmatory_root",
+    }
+    for trial in spec["trial_plan"]:
+        if (not isinstance(trial, dict)
+                or any(trial.get(field) != value for field, value in expected_trial_fields.items())
+                or not isinstance(trial.get("approval_disposition_reason"), str)
+                or not trial["approval_disposition_reason"].strip()):
+            raise ExperimentRegistryError(
+                "LOT-055 trial plan does not bind the exact confirmatory model family, target, approval and root lineage"
+            )
     if (type(contract["alpha"]) not in (int, float) or contract["alpha"] != 0.05
             or contract["calibration_method"] != "marginal-inclusion-ece-10-bin-v1"
             or type(contract["calibration_tolerance"]) not in (int, float)
@@ -202,8 +223,9 @@ def _validate_g3_protocol_contract(spec: dict[str, Any]) -> None:
             or contract["outcomes_observed_at_registration"] is not False
             or spec["holdout_accessed"] is not False
             or spec["outcomes_observed"] is not False
-            or spec["experiment_class"] != "confirmatory"):
-        raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered and holdout-free")
+            or spec["experiment_class"] != "confirmatory"
+            or spec["parent_experiment_id"] is not None):
+        raise ExperimentRegistryError("LOT-055 protocol must be prospectively registered as a new root and holdout-free")
 
 
 def _validate_spec(spec: dict[str, Any]) -> None:
@@ -479,8 +501,10 @@ class ExperimentRegistry:
                 if approval_hash is not None:
                     approval_path = self._approval_path(approval_hash)
                     approval_raw = approval_path.read_bytes()
-                    approval = _read_canonical(approval_path)
-                    if (_sha(approval_raw) != approval_hash
+                    approval = parse_json_strict(approval_raw)
+                    if (not isinstance(approval, dict)
+                            or canonicalize(approval) != approval_raw
+                            or _sha(approval_raw) != approval_hash
                             or approval.get("experiment_id") != experiment_id
                             or approval.get("spec_sha256") != experiment_id):
                         raise ExperimentRegistryError("experiment approval receipt is missing or mismatched")
@@ -692,6 +716,27 @@ class ExperimentRegistry:
                 ),
             }
 
+    def load_approval_receipt(
+        self, approval_sha256: str, *, experiment_id: str, spec_sha256: str,
+    ) -> dict[str, Any]:
+        """Resolve and re-verify the exact immutable approval receipt bytes."""
+        if not _is_sha(approval_sha256):
+            raise ExperimentApprovalError("approval receipt digest is malformed")
+        if not _is_sha(experiment_id) or spec_sha256 != experiment_id:
+            raise ExperimentApprovalError("approval receipt expected experiment/spec identity is invalid")
+        path = self._approval_path(approval_sha256)
+        try:
+            raw = path.read_bytes()
+            receipt = parse_json_strict(raw)
+        except (OSError, ArtifactValidationError) as exc:
+            raise ExperimentApprovalError("protected approval receipt is missing or invalid") from exc
+        if (not isinstance(receipt, dict) or canonicalize(receipt) != raw
+                or _sha(raw) != approval_sha256
+                or receipt.get("experiment_id") != experiment_id
+                or receipt.get("spec_sha256") != spec_sha256):
+            raise ExperimentApprovalError("protected approval receipt digest or experiment binding mismatch")
+        return receipt
+
     def register_experiment(
         self,
         spec: dict[str, Any],
@@ -776,6 +821,7 @@ class ExperimentRegistry:
         expected_repository_id: str | None = None,
         expected_workflow_id: int | None = None,
         expected_workflow_path: str | None = None,
+        approval_verifier: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
     ) -> dict[str, Any]:
         if not _is_sha(experiment_id):
             raise ExperimentRegistryError("experiment_id is malformed")
@@ -810,6 +856,39 @@ class ExperimentRegistry:
             allowed = {_sha(canonicalize(x)) for x in spec["trial_plan"]}
             if config_hash not in allowed:
                 raise ExperimentRegistryError("trial configuration was not included in the immutable preregistration")
+            if (spec.get("schema") == EXPERIMENT_SCHEMA_V2
+                    and spec.get("experiment_class") == "confirmatory"):
+                if execution_context is None:
+                    raise ExperimentApprovalError("confirmatory v2 trial start requires a validated workflow execution context")
+                if not callable(approval_verifier):
+                    raise ExperimentApprovalError("confirmatory v2 trial start requires a protected runtime approval verifier")
+                registration = experiment["registration"]
+                approval_hash = registration.get("approval_sha256")
+                approval_receipt = self.load_approval_receipt(
+                    approval_hash,
+                    experiment_id=experiment_id,
+                    spec_sha256=registration.get("spec_sha256"),
+                )
+                approval_expectations = {
+                    "policy": "LOT-064-confirmatory-v1",
+                    "experiment_id": experiment_id,
+                    "spec_sha256": registration["spec_sha256"],
+                    "lot055_protocol_sha256": _sha(canonicalize(spec["lot055_protocol"])),
+                    "trial_id": config_hash,
+                    "approval_disposition": "protected_approval",
+                    "execution_id": execution_context["execution_id"],
+                    "execution_context": execution_context,
+                }
+                try:
+                    approval_verified = approval_verifier(approval_receipt, approval_expectations)
+                except Exception as exc:
+                    raise ExperimentApprovalError(
+                        "protected runtime approval verifier failed; confirmatory trial denied"
+                    ) from exc
+                if approval_verified is not True:
+                    raise ExperimentApprovalError(
+                        "protected runtime approval verifier rejected or could not determine approval"
+                    )
             if attempt_id in experiment["attempts"]:
                 existing = experiment["attempts"][attempt_id]
                 if (existing["config_sha256"] == config_hash
@@ -1159,9 +1238,14 @@ class ExperimentRegistry:
             "experiment_class", "trial_id", "registry_attempt_id", "execution_id",
             "execution_context",
         }
+        expected_binding_schema = expected_binding.get(
+            "schema", "lottery.experiment-run-binding/v1"
+        )
+        if expected_binding_schema == "lottery.experiment-run-binding/v2":
+            required_binding_fields.add("lot055_protocol_sha256")
         if (not isinstance(manifest_binding, dict)
                 or set(manifest_binding) != required_binding_fields
-                or manifest_binding.get("schema") != "lottery.experiment-run-binding/v1"
+                or manifest_binding.get("schema") != expected_binding_schema
                 or manifest.get("experiment_id") != expected_binding["experiment_id"]
                 or manifest.get("experiment_class") != expected_binding["experiment_class"]):
             raise ExperimentRegistryError("LOT-065 run manifest is missing its closed registry experiment binding")
@@ -1239,6 +1323,14 @@ class ExperimentRegistry:
                     or re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id) is None
                     or artifact_id in artifact_ids):
                 raise ExperimentRegistryError("LOT-065 model artifact IDs are malformed or duplicated")
+            try:
+                verified_artifact = verify_artifact(canonicalize(record))
+            except ArtifactValidationError as exc:
+                raise ExperimentRegistryError(
+                    "LOT-065 model artifact bytes fail schema/content-address verification"
+                ) from exc
+            if verified_artifact.get("artifact_id") != artifact_id:
+                raise ExperimentRegistryError("LOT-065 model artifact content ID differs from its ledger identity")
             artifact_ids.add(artifact_id)
 
         target_ids_by_pair: dict[tuple[str, str], set[str]] = {pair: set() for pair in model_pairs}
@@ -1260,10 +1352,13 @@ class ExperimentRegistry:
                     continue
                 if field in row and row.get(field) != expected_value:
                     raise ExperimentRegistryError(f"LOT-065 target ledger binding mismatch: {field}")
-            for field in (
+            required_target_binding_fields = [
                 "experiment_id", "trial_id", "registry_attempt_id", "execution_id",
                 "approval_sha256", "approval_required", "approval_disposition",
-            ):
+            ]
+            if expected_binding_schema == "lottery.experiment-run-binding/v2":
+                required_target_binding_fields.append("lot055_protocol_sha256")
+            for field in required_target_binding_fields:
                 if row.get(field) != expected_binding[field]:
                     raise ExperimentRegistryError(f"LOT-065 target ledger is missing or mismatches binding field: {field}")
             if (row.get("training_dates_strictly_before_target") is not True
@@ -1355,6 +1450,8 @@ class ExperimentRegistry:
                 "experiment_class": expected_binding["experiment_class"],
                 "evaluation_run_id": manifest.get("run_id"),
             }
+            if expected_binding_schema == "lottery.experiment-run-binding/v2":
+                provenance_expectations["lot055_protocol_sha256"] = expected_binding["lot055_protocol_sha256"]
             for field in (
                 "legacy_parent_issue_url", "legacy_child_registration_comment_url",
                 "legacy_child_registration_comment_sha256", "parent_lineage_disposition",
