@@ -37,8 +37,8 @@ The confirmatory path must execute this order:
 4. Authenticate the approval through the protected verifier and evaluate all applicable policy claims against its externally provisioned trust configuration.
 5. Re-check exact `experiment_id`, `spec_sha256`, LOT-055 protocol digest, trial-plan digest, signer role, policy version, expiry and revocation.
 6. Validate frozen snapshot digest, cutoff, exact target IDs and target-manifest digest.
-7. Immediately before `start_trial`, re-run the protected verifier (or validate a short-lived verifier attestation bound to this execution ID and all digests). No scoring, checkpoint creation, or trial-start event may precede this step.
-8. Append the immutable trial-start event with approval receipt digest and verifier-attestation digest.
+7. `ExperimentRegistry.start_trial()` itself must require and invoke the protected verifier for v2 confirmatory specs, after resolving the exact receipt and validating the trial/execution binding, immediately before appending the start event. This prevents callers from bypassing the runner and calling the registry API directly. The verifier must be bounded, side-effect-free with respect to the registry, and must not recursively acquire the registry lock.
+8. Append the immutable trial-start event with the approval receipt digest. The current callback returns literal `True`; structured attestation persistence remains a separate blocker described above.
 
 Any failure at steps 1–7 must leave the registry event-chain head and event count unchanged.
 
