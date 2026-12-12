@@ -13,7 +13,7 @@ from unittest.mock import patch
 from lottery.execution_context import execution_context_from_env
 from lottery.experiment_registry import EXPERIMENT_SCHEMA_V2, ExperimentApprovalError, ExperimentRegistry, ExperimentRegistryError, _execution_binding_expectations
 from scripts import run_subset_rolling_origin as runner
-from lottery.subset_model.artifact import canonicalize
+from lottery.subset_model.artifact import canonicalize, create_artifact
 from lottery.subset_model.rolling_origin_ledger import (
     MODEL_ORDER,
     _normalize_experiment_binding,
@@ -397,7 +397,63 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             output_dir = Path(directory) / "outputs"
             output_dir.mkdir()
             output_path = output_dir / "subset-model-rolling-origin.json"
-            artifact_id = "sha256:" + digest("v2-test-artifact")
+            feature_names = ["sum", "odd_count", "range", "adjacent_count", "gap_variance"]
+            runtime = {"python": "3.12"}
+            feature_schema = {
+                "version": "lot-051-symmetric-v1",
+                "names": feature_names,
+                "uniform_means": [0.0] * 5,
+                "uniform_population_stds": [1.0] * 5,
+                "zero_variance_policy": "drop_and_record",
+                "candidate_names": feature_names,
+                "zero_variance_features": [],
+            }
+            model_configuration = {
+                "model_family": "complete_subset_exponential",
+                "zone": "front",
+                "population_size": 35,
+                "selection_size": 5,
+                "feature_schema_hash": "sha256:" + hashlib.sha256(canonicalize(feature_schema)).hexdigest(),
+                "objective_scale": "mean_nll",
+                "regularization_lambda": 1.0,
+                "solver": "L-BFGS-B",
+                "max_iterations": 5000,
+                "gradient_tolerance": 1e-8,
+            }
+            model_payload = {
+                "schema_version": 1,
+                "artifact_schema": "lottery.subset-probability-model/v1",
+                "artifact_type": "fitted_model",
+                "model_family": "complete_subset_exponential",
+                "zone": "front",
+                "population_size": 35,
+                "selection_size": 5,
+                "support": {"population_size": 35, "selection_size": 5, "support_count": 324632, "subset_order": "lexicographic_ascending"},
+                "feature_schema": feature_schema,
+                "parameters": {"theta": [0.1, -0.2, 0.3, 0.0, 0.05], "parameter_order": "feature_schema.names"},
+                "normalization": {"method": "full_support_logsumexp", "log_partition": 12.0, "numeric_dtype": "float64"},
+                "fit": {"status": "converged", "termination_reason": "gradient_tolerance", "objective": 1.0, "gradient_inf_norm": 1e-9, "iterations": 10, "optimizer": "L-BFGS-B", "lambda": 1.0},
+                "training": {"snapshot_sha256": spec["training_snapshot_sha256"], "row_count": 300, "first_draw_id": rows[0]["draw_id"], "last_draw_id": rows[299]["draw_id"], "cutoff_draw_id": rows[299]["draw_id"], "cutoff_inclusive": True},
+                "implementation": {"code_revision": "a" * 40, "runtime": runtime, "library_versions": {}, "rng_algorithm": "injected_rng.random_v1"},
+                "training_snapshot_sha256": spec["training_snapshot_sha256"],
+                "training_cutoff_draw_id": rows[299]["draw_id"],
+                "training_row_count": 300,
+                "feature_schema_hash": model_configuration["feature_schema_hash"],
+                "model_configuration_hash": "sha256:" + hashlib.sha256(canonicalize(model_configuration)).hexdigest(),
+                "model_configuration": model_configuration,
+                "training_first_draw_id": rows[0]["draw_id"],
+                "training_last_draw_id": rows[299]["draw_id"],
+                "code_revision": "a" * 40,
+                "runtime": runtime,
+                "fit_diagnostics": {"terminal_status": "converged", "gradient_infinity_norm": 1e-9},
+                "forecast_ready": False,
+                "feature_schema_version": "lot-051-symmetric-v1",
+                "active_feature_names": feature_names,
+                "theta": [0.1, -0.2, 0.3, 0.0, 0.05],
+                "objective_scale": "mean_nll",
+                "regularization_lambda": 1.0,
+            }
+            artifact_raw, artifact_id = create_artifact(model_payload)
             target_rows = rows[300:]
             target_manifest_rows = [
                 {"target_draw_id": row["draw_id"], "target_draw_date": row["draw_date"]}
@@ -438,7 +494,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
                     row["record_sha256"] = "sha256:" + hashlib.sha256(canonicalize(row)).hexdigest()
                     target_records.append(row)
 
-            artifact_records = [{"artifact_id": artifact_id}]
+            artifact_records = [json.loads(artifact_raw)]
             provenance_records = [{
                 "schema": "lottery.model-artifact-provenance/v1",
                 "artifact_id": artifact_id,
@@ -459,7 +515,7 @@ class ConfirmatoryRunBindingV2Tests(unittest.TestCase):
             }]
             output_payloads = {
                 "target-score-ledger.jsonl": b"".join(canonicalize(row) + b"\n" for row in target_records),
-                "model-artifacts.jsonl": b"".join(canonicalize(row) + b"\n" for row in artifact_records),
+                "model-artifacts.jsonl": artifact_raw + b"\n",
                 "model-artifact-provenance.jsonl": b"".join(canonicalize(row) + b"\n" for row in provenance_records),
                 "subset-model-rolling-origin.json": canonicalize({"fixture": "v2"}) + b"\n",
             }
