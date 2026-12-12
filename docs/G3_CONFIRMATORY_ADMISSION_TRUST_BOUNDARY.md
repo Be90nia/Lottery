@@ -1,0 +1,88 @@
+# G3 Confirmatory Admission — Protected Trust Boundary
+
+Status: implementation contract; not an authorization to execute a confirmatory trial.
+
+## 1. Current state and security claim
+
+The current LOT-064 v2 implementation establishes:
+- canonical preregistration bytes and a content-addressed experiment ID;
+- a content-addressed approval-receipt blob whose SHA-256 and experiment/spec binding are checked during registry replay;
+- an exact trial-plan, snapshot, cutoff, target-ID and LOT-055 protocol binding.
+
+It does **not** establish who approved the registration. A digest is an integrity identifier, not a signature verification result. The registration-time `approval_verifier` is supplied by the caller and is not a runtime trust root. The current runner's non-null digest check is therefore not an authorization check.
+
+No confirmatory admission may be enabled until the controls below exist and are independently tested.
+
+## 2. Trust architecture
+
+Separate three objects and three responsibilities:
+
+1. **Approval receipt (untrusted data):** immutable canonical JSON stored by digest. It contains the exact experiment/spec/protocol digests, signer key ID, signer role claim, policy version, issued-at, not-before, expiry, nonce, and signature. Registry contents never define trusted keys or policy.
+2. **Trust bundle (trusted configuration):** signer public keys, allowed roles, active policy version, revocation state, and clock-skew limits. It must be provisioned outside the registry, dispatch inputs, checked-out branch, and ordinary workflow artifacts. Production trust-bundle changes require protected repository/environment administration and review.
+3. **Runtime verifier (trusted code path):** loads the trust bundle from the protected execution boundary, resolves the receipt by its digest, re-hashes the exact canonical bytes, verifies the signature over a domain-separated canonical payload, and enforces signer authorization, policy version, validity interval, nonce/replay policy, and revocation.
+
+The verifier returns a structured, non-ambiguous decision containing receipt digest, signer key ID, role, policy version, verification timestamp, and policy-bundle digest. It must not return PASS for unavailable, malformed, stale, revoked, unsupported, or indeterminate state.
+
+The cryptographic primitive and serialization must be pinned and specified in code, not negotiated by the receipt. Prefer an audited signature implementation already available in the repository's approved runtime; do not add an unpinned runtime dependency or silently fall back to hash-only checks. Test keys are isolated and categorically rejected by production trust configuration.
+
+## 3. Admission sequence
+
+The confirmatory path must execute this order:
+
+1. Validate trusted GitHub execution context and protected workflow/environment identity.
+2. Replay the append-only registry and validate registration/spec/protocol hashes.
+3. Resolve the exact approval receipt by `approval_sha256`; verify canonical bytes and digest.
+4. Verify signature and all policy claims against the externally provisioned trust bundle.
+5. Re-check exact `experiment_id`, `spec_sha256`, LOT-055 protocol digest, trial-plan digest, signer role, policy version, expiry and revocation.
+6. Validate frozen snapshot digest, cutoff, exact target IDs and target-manifest digest.
+7. Immediately before `start_trial`, re-run the protected verifier (or validate a short-lived verifier attestation bound to this execution ID and all digests). No scoring, checkpoint creation, or trial-start event may precede this step.
+8. Append the immutable trial-start event with approval receipt digest and verifier-attestation digest.
+
+Any failure at steps 1–7 must leave the registry event-chain head and event count unchanged.
+
+## 4. GitHub Actions boundary
+
+- Keep retrospective exploratory v1 execution on its existing compatibility path; it must never be treated as confirmatory.
+- Confirmatory evaluation must be a separate job/workflow path tied to a protected ref and a protected GitHub Environment with required reviewers. The environment gate is a job-start gate, not by itself proof of the receipt signer; the runtime signature verifier remains mandatory.
+- Do not expose a dispatch input that selects an arbitrary registry path, approval, ref, branch, policy, trust bundle, or verifier implementation.
+- Validate event type, repository ID, workflow ID/path, ref, checked-out SHA, and environment identity before loading any approval material.
+- PR validation jobs must never receive the production trust bundle or enter the protected environment.
+- No evaluator dispatch, confirmatory budget use, LOT-042 access, Champion mutation, promotion, or serving activation is part of implementation CI.
+
+## 5. Required negative and positive tests
+
+Positive:
+- valid receipt signed by a test-only key and accepted only by a test-only trust bundle;
+- exact experiment/spec/protocol binding and allowed signer role;
+- valid receipt immediately before trial admission;
+- idempotent read/replay without mutating immutable receipt bytes.
+
+Negative (each must prove no `trial_started` event and unchanged event-chain head):
+- absent trust bundle or verifier;
+- missing receipt, wrong digest, non-canonical bytes, malformed signature;
+- unknown signer, disallowed role, unsupported policy version;
+- not-yet-valid, expired, revoked, or stale policy bundle;
+- receipt bound to another experiment, spec, LOT-055 protocol, or trial plan;
+- signature valid for a different payload/domain;
+- verifier timeout, exception, clock unavailable, or revocation source indeterminate;
+- replayed nonce or duplicate authorization outside its declared scope;
+- unprotected workflow/ref/event or mismatched execution identity.
+
+## 6. LOT-065 and readiness integration
+
+The positive integration fixture must use the existing `FileSystemObjectStore`, not a parallel store. For every manifest-declared output it must:
+- stage exact bytes with execution ID, producer commit/runtime, schema and idempotency key;
+- run the correct semantic validator (not merely bytes-only validation);
+- commit and verify the immutable commit receipt;
+- read back object bytes and verify digest, length and receipt cross-links;
+- verify that manifest, score ledger, model artifact and provenance records all resolve to the same experiment/trial/execution/protocol identities.
+
+A read-only G3 readiness projection must report per-gate PASS/FAIL/BLOCKED/UNKNOWN with exact evidence digests. Missing verifier, missing durable receipt, unresolved provenance, or incomplete denominator is BLOCKED/UNKNOWN, never PASS. It must not mutate experiment history or scientific acceptance thresholds.
+
+## 7. Compatibility and completion criteria
+
+- Historical v1 exploratory registrations and evidence remain byte-for-byte immutable.
+- No retrospective v1 record is promoted or reclassified as confirmatory.
+- Existing LOT-065 grandfathered historical evidence remains under its explicitly scoped migration exception; new outputs must meet the current schema/receipt requirements.
+- PRs remain Draft until the protected verifier, negative tests, positive LOT-065 fixture, and read-only readiness projection are implemented and CI-tested.
+- Scientific acceptance is a separate gate. Engineering readiness must not be presented as evidence that the candidate model is statistically superior or suitable for production.
