@@ -59,7 +59,9 @@ Positive:
 - valid receipt immediately before trial admission;
 - idempotent read/replay without mutating immutable receipt bytes.
 
-Negative (each must prove no `trial_started` event and unchanged event-chain head):
+Positive resume semantics: an exact already-running attempt with the same config/execution identity may resume idempotently using the persisted start-event attestation, after verifying that it was valid at the original start timestamp. It must not require a fresh approval decision or append another start event merely because the receipt has since expired or the verifier is temporarily unavailable.
+
+Negative (each must prove no new `trial_started` event and unchanged event-chain head):
 - absent trust bundle or verifier;
 - missing receipt, wrong digest, non-canonical bytes, malformed signature;
 - unknown signer, disallowed role, unsupported policy version;
