@@ -176,3 +176,11 @@ Add tests for same-attempt resume after receipt expiry, same-attempt resume duri
 The 2026-12-09 source-history import belongs to the original historical exploratory registration and its exact source identity. Preserve that registration as v1, keep its original content-addressed ID and source event/archive bytes, and append only the verified import event into the pinned destination registry. Do not rewrite the historical registration as v2 merely to add a budget field, and do not retroactively apply a v2 execution budget to a historical v1 registration.
 
 The prospective confirmatory v2 root is a separate registration with its own immutable one-start budget. If a genuinely new exploratory v2 child is needed, its bounded budget must be declared in that child's immutable spec before any new attempt; imported historical attempts are counted according to the import contract and must not create an unbounded retry allowance. The historical import's seven new attempts plus one semantic dedup remain exactly as verified; no evaluator rerun, re-import into the same destination, or budget reset is allowed.
+
+### 9.5 LOT-065 producer-runtime and summary verification
+
+The stage manifest's `producer_runtime` is an immutable provenance claim and must be compared with the runtime identity in the exact run manifest during independent registry replay. Do not verify only `producer_commit` and `execution_id`. Define a canonical runtime identity (prefer a digest of the canonical manifest runtime object) and require every staged output to bind the same value.
+
+The generic JSON-object/JSONL parser is a syntax preflight, not a domain semantic validator. Before commit, dispatch a filename/schema-specific validator. In particular, parse `subset-model-rolling-origin.json` against the closed `lottery.g3-summary-report/v1` schema and verify its run, experiment, trial, execution, protocol, denominator and status identities. Registry replay must independently re-check those semantics after resolving committed bytes.
+
+Add negative tests that alter only the stage `producer_runtime` while preserving output bytes, and that alter summary fields while recomputing all enclosing content/receipt hashes. Both must fail independent replay/readiness.
