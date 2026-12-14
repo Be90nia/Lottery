@@ -31,7 +31,7 @@ Use the repository's existing dependency-free offline MVP wherever possible. Add
 
 The confirmatory path must execute this order:
 
-1. Validate trusted GitHub execution context and protected workflow/environment identity.
+1. Validate trusted GitHub execution context and protected workflow/environment identity. Expected repository name/ID, workflow ID/path, event/ref/job allowlist and environment identity must be loaded from protected runtime configuration; do not accept these expected values as caller-supplied `start_trial()` arguments.
 2. Replay the append-only registry and validate registration/spec/protocol hashes.
 3. Resolve the exact approval receipt by `approval_sha256`; verify canonical bytes and digest.
 4. Authenticate the approval through the protected verifier and evaluate all applicable policy claims against its externally provisioned trust configuration.
