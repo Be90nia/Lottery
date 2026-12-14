@@ -116,3 +116,47 @@ The existing G3 readiness bridge on PR #126 is a proven v1 reference for atomic 
 - the closed v2 ledger/provenance schemas.
 
 Do not merge parallel branches wholesale. The relevant source branches are separate and divergent: #117/#118 carry budget and source-history import; #126 carries the v1 readiness bridge; #127 has a v2 projection but is not currently CI-validated; #133/#134/#135 carry the active v2 protocol/runtime path. Selective porting and a fresh full CI matrix are required before this PR can be accepted.
+
+## 9. Final semantic G3 readiness integration
+
+The final adapter must compose the already-existing LOT-074 semantic verifier (PR #111) with the LOT-064/LOT-065 runtime evidence verifier (active #135 stack). Do not create a second statistical evaluator and do not weaken either verifier.
+
+### 9.1 Evidence resolution order
+
+1. Read exactly one atomic `ExperimentRegistry.verification_snapshot()`; use its registry projection, event count and event-chain head as the authority.
+2. Resolve the content-addressed registration, exact trial attempt, immutable approval receipt and structured protected-attestation receipt from that snapshot. Recompute the protocol and execution-budget digests from the registered spec.
+3. Verify the start, artifact-commit and terminal event identities and their order. Require the terminal event to bind the same execution ID and the same LOT-065 receipt-bundle digest.
+4. Resolve the active five-object receipt map at `experiment-registry/storage-receipts/<execution_id>.json`; independently verify every stage, semantic-validation, commit, publication, pointer and object read-back receipt in the sibling `experiment-storage/` store.
+5. Verify the five exact outputs: `run_manifest.json`, `subset-model-rolling-origin.json`, `target-score-ledger.jsonl`, `model-artifacts.jsonl`, and `model-artifact-provenance.jsonl`. Reject unknown, missing, duplicate or undeclared outputs.
+6. Verify every model-artifact JSON object with the closed artifact schema and content-addressed ID; a valid JSONL digest alone is insufficient.
+7. Only after the above checks pass, pass the exact immutable manifest, target ledger, model-artifact ledger and frozen evidence bytes to the LOT-074 semantic G3 verifier.
+
+### 9.2 Explicit v1/v2 compatibility branches
+
+- **v1 historical path:** retain the historical label-digest identity rule and existing exploratory-only semantics. It cannot produce a confirmatory-admission or production-readiness PASS.
+- **v2 prospective path:** require `experiment_id == spec_sha256 == SHA256(canonicalize(registered_spec))` and compare the manifest/ledger/provenance IDs directly to that content-addressed identity. Do not hash the v2 ID string again. Keep `lot055_protocol_sha256`, `execution_budget_sha256`, `approval_attestation_sha256`, trial ID, attempt ID and execution ID as explicit registry-derived fields.
+- The v2 ledger/provenance field set is a distinct closed schema. Validate every required field and reject missing/substituted values; never strip v2 fields to satisfy the v1 verifier.
+- The preregistration projection schema must preserve identity semantics. A content-addressed v2 experiment ID must not be emitted under a v1 schema label whose historical meaning is the legacy label digest.
+
+### 9.3 Separate engineering and scientific verdicts
+
+The adapter returns two independent results; neither may imply the other:
+
+- `engineering_integrity`: PASS only when registry replay, attestation, execution budget, exact output inventory, artifact provenance and all LOT-065 receipts/read-backs verify.
+- `scientific_g3_acceptance`: PASS only when the full frozen 2,649-target chronology, all required model × zone × target rows, complete failure denominator, model/config identities, bootstrap/multiplicity and calibration gates satisfy the immutable preregistration.
+
+A two-target synthetic LOT-065 fixture may pass engineering-integrity tests but must return BLOCKED/NOT_READY for scientific G3 acceptance. An actual historical exploratory run remains exploratory; its known failed Holm/non-regression/calibration gates remain FAIL/BLOCKED. Never set `confirmatory_eligible=true` merely because engineering evidence is intact.
+
+The final readiness state is the conjunction of the applicable required gates. Missing or unauthenticated approval, exhausted/missing budget evidence, incomplete denominator, failed scientific gate, unknown schema, or absent durable receipt yields BLOCKED/FAIL/UNKNOWN as appropriate; none may be converted to PASS by a caller-supplied summary.
+
+### 9.4 Required cross-stack tests
+
+- v1 legacy-label digest remains accepted only by the v1 compatibility branch.
+- v2 content-addressed experiment ID is accepted directly and rejected if double-hashed.
+- v2 ledger/provenance exact field sets are validated against the registry-derived binding; missing, extra, swapped and cross-execution fields fail.
+- A tampered approval-attestation object or stale/revoked verifier evidence blocks readiness even when all content hashes are internally consistent.
+- Budget replay rejects a second distinct start and counts imported starts; source-history replay preserves the exact historical import and semantic dedup result.
+- All five LOT-065 outputs independently resolve through commit and pointer read-back receipts; one missing/corrupt object makes engineering integrity BLOCKED.
+- The synthetic fixture passes only engineering integrity and remains NOT_READY for scientific acceptance.
+- A full-size semantic fixture is required before any scientific G3 PASS can be emitted.
+- Every negative case proves the verifier is read-only and leaves the registry event-chain head unchanged.
