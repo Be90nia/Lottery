@@ -162,3 +162,11 @@ The final readiness state is the conjunction of the applicable required gates. M
 - The synthetic fixture passes only engineering integrity and remains NOT_READY for scientific acceptance.
 - A full-size semantic fixture is required before any scientific G3 PASS can be emitted.
 - Every negative case proves the verifier is read-only and leaves the registry event-chain head unchanged.
+
+### 3.1 Idempotent resume of an already-started attempt
+
+Resolve the existing attempt under the ledger lock before performing a new approval decision. If the exact `attempt_id` already exists as `running` with the same immutable config digest, execution ID and canonical execution context, resume that same attempt without appending another `trial_started` event or consuming another budget slot. The resume path must verify the persisted start-event attestation digest, resolve the immutable attestation bytes, and prove that the attestation was valid for the exact registration/trial/execution at the original start timestamp. It must not require the approval receipt to remain unexpired at the later resume time, nor fail solely because the external verifier/revocation service is temporarily unavailable after the original admission was valid.
+
+A different config, execution ID, terminal attempt, or new attempt ID is not a resume. It must take the full new-admission path, revalidate current policy/expiry/revocation evidence, and pass the one-shot budget check before appending. Preserve an explicit policy for post-start revocation; do not silently turn a resume into a second authorization or a second start.
+
+Add tests for same-attempt resume after receipt expiry, same-attempt resume during verifier outage, mismatched execution/config rejection, and a distinct attempt after terminal failure. Each resume must preserve the event-chain head and event count; a distinct attempt must be rejected when the one-shot budget is consumed.
