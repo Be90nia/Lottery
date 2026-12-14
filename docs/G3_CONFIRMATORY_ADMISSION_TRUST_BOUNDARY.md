@@ -170,3 +170,9 @@ Resolve the existing attempt under the ledger lock before performing a new appro
 A different config, execution ID, terminal attempt, or new attempt ID is not a resume. It must take the full new-admission path, revalidate current policy/expiry/revocation evidence, and pass the one-shot budget check before appending. Preserve an explicit policy for post-start revocation; do not silently turn a resume into a second authorization or a second start.
 
 Add tests for same-attempt resume after receipt expiry, same-attempt resume during verifier outage, mismatched execution/config rejection, and a distinct attempt after terminal failure. Each resume must preserve the event-chain head and event count; a distinct attempt must be rejected when the one-shot budget is consumed.
+
+### 8.1 Historical source-import budget compatibility
+
+The 2026-12-09 source-history import belongs to the original historical exploratory registration and its exact source identity. Preserve that registration as v1, keep its original content-addressed ID and source event/archive bytes, and append only the verified import event into the pinned destination registry. Do not rewrite the historical registration as v2 merely to add a budget field, and do not retroactively apply a v2 execution budget to a historical v1 registration.
+
+The prospective confirmatory v2 root is a separate registration with its own immutable one-start budget. If a genuinely new exploratory v2 child is needed, its bounded budget must be declared in that child's immutable spec before any new attempt; imported historical attempts are counted according to the import contract and must not create an unbounded retry allowance. The historical import's seven new attempts plus one semantic dedup remain exactly as verified; no evaluator rerun, re-import into the same destination, or budget reset is allowed.
