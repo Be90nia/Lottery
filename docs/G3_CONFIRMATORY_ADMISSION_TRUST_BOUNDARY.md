@@ -228,3 +228,13 @@ A content-addressed trial ID proves which configuration was preregistered; it do
 Close this by defining a closed, versioned trial-config schema that pins optimizer implementation/version, regularization, convergence tolerances and iteration limits, baseline calibration settings, feature-schema identity, zone/model order and bootstrap schedule. The evaluator must consume these values or fail closed before `trial_started` unless they exactly match its pinned supported implementation. Persist the canonical trial-config digest and expected model-configuration digests in the registry-derived binding/manifest, and compare every candidate artifact's actual model configuration and hash against them. Mutations to optimizer, lambda, tolerance, feature schema or model order must fail before start or fail artifact replay without promoting the execution.
 
 Clarification: the importer may support a later byte-identical-prefix extension as a new append-only import event when genuinely new source registry events/artifacts exist and a separately authorized import is performed. That is not a rerun or a replay of the already-imported envelope. The completed 2026-12-09 envelope must remain idempotent and must not be appended a second time; no future prefix-extension import is authorized by this implementation plan.
+
+### 9.9 LOT-065 execution integrity is not disaster-recovery readiness
+
+Expose separate readiness dimensions:
+
+- `execution_evidence_integrity`: this execution's registry replay, artifact provenance, exact manifest/ledger bindings and local LOT-065 stage/validation/commit/pointer/read-back receipts.
+- `durability_recovery_readiness`: independent failure-domain backups, immutable backup inventory/manifest, encryption and key recovery, retention/legal-hold policy, measured and approved RPO/RTO, isolated restore/replay drill, and fault-injection recovery evidence.
+- `scientific_g3_acceptance`: the full frozen target/model denominator and preregistered statistical/calibration gates.
+
+A synthetic fixture may pass only execution-evidence integrity. It must remain BLOCKED for durability/recovery and NOT_READY for scientific G3. The current local `FileSystemObjectStore` and PR #107 same-host backup/restore do not satisfy independent remote replication, key recovery, measured RPO/RTO or independent-domain restore requirements from LOT-065 (#28). Production release readiness must remain BLOCKED until those operator-owned storage and recovery controls are evidenced.
