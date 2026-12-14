@@ -68,7 +68,9 @@ Negative (each must prove no `trial_started` event and unchanged event-chain hea
 - signature valid for a different payload/domain;
 - verifier timeout, exception, clock unavailable, or revocation source indeterminate;
 - replayed nonce or duplicate authorization outside its declared scope;
-- unprotected workflow/ref/event or mismatched execution identity.
+- unprotected workflow/ref/event or mismatched execution identity;
+- direct API caller supplies an arbitrary `approval_verifier` callable (including `lambda: True`) or caller-defined expected repository/workflow allowlist;
+- external verifier timeout/outage or stale revocation evidence; the registry lock must be released and no partial start event may remain.
 
 ## 6. LOT-065 and readiness integration
 
