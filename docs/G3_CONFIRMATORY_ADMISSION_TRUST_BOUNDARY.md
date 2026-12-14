@@ -186,3 +186,11 @@ The generic JSON-object/JSONL parser is a syntax preflight, not a domain semanti
 Add negative tests that alter only the stage `producer_runtime` while preserving output bytes, and that alter summary fields while recomputing all enclosing content/receipt hashes. Both must fail independent replay/readiness.
 
 The stage manifest and semantic validation receipt must also bind the exact per-object schema version, not the generic `lottery.g3-run-output/v1` wrapper. Stage `run_manifest.json` under `lot-055-run-manifest-v1`; stage every other output under the exact schema declared by `run_manifest.output_files[filename].schema_version`. During replay, require stage and validation receipt schema versions to equal the filename-specific expected schema. Preserve only the exact pinned legacy-first-G3 exception. A mutation of only the stage schema label, even with all receipt hashes recomputed, must fail.
+
+### 9.6 Closed cross-layer provenance tuple
+
+Define a closed, versioned provenance tuple for the exact v2 execution. The registry snapshot is authoritative; every downstream record must either carry the tuple directly or carry a deterministic digest that the verifier recomputes from it. The tuple includes experiment ID/spec digest, LOT-055 protocol digest, execution-budget digest, trial ID/config digest, attempt ID, execution ID/context digest, approval receipt and attestation digests, frozen snapshot and target-manifest digests, producer commit and canonical runtime digest.
+
+Verify its linkage across the run manifest, every target-score row, every artifact-provenance sidecar, every LOT-065 stage/validation/commit/publication receipt, and the receipt map. Do not rely on a caller-supplied outer receipt summary. Recompute each LOT-065 operation ID from the registered provenance tuple and output filename during replay. Missing, substituted, cross-execution or detached fields fail closed.
+
+The v2 target-ledger and artifact-provenance schemas must explicitly bind the spec and target/snapshot identities (or a documented, verifier-recomputed equivalent), in addition to experiment/trial/attempt/execution/protocol/approval identities. The stage/receipt layer must bind the same experiment/trial/protocol/target identity rather than only execution ID + object bytes. Add missing-field and single-field substitution tests independently at each layer.
