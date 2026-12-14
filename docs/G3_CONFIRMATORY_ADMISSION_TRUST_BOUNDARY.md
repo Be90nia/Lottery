@@ -89,3 +89,28 @@ A read-only G3 readiness projection must report per-gate PASS/FAIL/BLOCKED/UNKNO
 - Existing LOT-065 grandfathered historical evidence remains under its explicitly scoped migration exception; new outputs must meet the current schema/receipt requirements.
 - PRs remain Draft until the protected verifier, negative tests, positive LOT-065 fixture, and read-only readiness projection are implemented and CI-tested.
 - Scientific acceptance is a separate gate. Engineering readiness must not be presented as evidence that the candidate model is statistically superior or suitable for production.
+
+
+## 8. Trial budget and branch-consolidation requirements
+
+The current v2 admission contract is not complete until the immutable execution budget is part of the same closed LOT-064 v2 spec as the nested `lot055_protocol` contract. These fields must coexist; neither may replace the other.
+
+For a prospective confirmatory root, the default budget is one start:
+- `max_total_trial_starts = 1`
+- `max_attempts_per_trial = 1`
+- `counting_event = trial_started`
+- `count_imported_attempts = true`
+- `retry_policy = none`
+
+The registry must recompute budget consumption from the append-only event projection and enforce the limit under the same ledger lock immediately before every local or imported start. A failed, cancelled, abandoned, or runner-error start consumes the slot. Resuming the exact same already-running attempt is idempotent and does not consume another slot. Event replay must independently reject an over-budget history. The budget digest is derived from the immutable registered spec; a caller-supplied budget summary is never authoritative.
+
+The active #133 → #134 → #135 branch must also retain the previously verified append-only source-history import capability. PR #118's apply run imported seven historical attempts and semantically deduplicated one; four successful attempts retain verified LOT-065 receipts, while three failures remain `runner_error`. The source import event and source bytes are immutable. Port the importer and replay projection into the active registry without copying/concatenating event logs, rewriting historical events, or rerunning the original evaluator. If the active branch uses a new registry root, first pin the exact destination baseline and source envelope, perform a read-only dry run, then apply at most once through the existing append-only import path.
+
+The existing G3 readiness bridge on PR #126 is a proven v1 reference for atomic registry replay, artifact-provenance coverage, and independent LOT-065 commit/read-back verification. Port those checks selectively into the active branch, but adapt them to:
+- the v2 run-binding and structured approval attestation;
+- the nested LOT-055 protocol digest and immutable execution-budget digest;
+- the active `experiment-registry/storage-receipts/<execution_id>.json` receipt-map layout and sibling `experiment-storage` object store;
+- the five committed objects (`run_manifest.json` plus summary, target ledger, model-artifact ledger, and provenance);
+- the closed v2 ledger/provenance schemas.
+
+Do not merge parallel branches wholesale. The relevant source branches are separate and divergent: #117/#118 carry budget and source-history import; #126 carries the v1 readiness bridge; #127 has a v2 projection but is not currently CI-validated; #133/#134/#135 carry the active v2 protocol/runtime path. Selective porting and a fresh full CI matrix are required before this PR can be accepted.
