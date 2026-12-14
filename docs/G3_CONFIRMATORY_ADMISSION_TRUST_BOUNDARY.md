@@ -238,3 +238,11 @@ Expose separate readiness dimensions:
 - `scientific_g3_acceptance`: the full frozen target/model denominator and preregistered statistical/calibration gates.
 
 A synthetic fixture may pass only execution-evidence integrity. It must remain BLOCKED for durability/recovery and NOT_READY for scientific G3. The current local `FileSystemObjectStore` and PR #107 same-host backup/restore do not satisfy independent remote replication, key recovery, measured RPO/RTO or independent-domain restore requirements from LOT-065 (#28). Production release readiness must remain BLOCKED until those operator-owned storage and recovery controls are evidenced.
+
+### 9.10 G3 is a subgate, not a system release state
+
+This integration emits only a versioned, read-only LOT-067 **G3 experimental-validity gate receipt** with PASS/FAIL/BLOCKED/UNKNOWN and exact evidence references. It must not emit or imply a global LOT-067 state such as `READY_FOR_OFFLINE_VALIDATION`, `READY_FOR_SHADOW` or `READY_FOR_PRODUCTION`.
+
+The global LOT-067 state requires independently verified G0–G8 receipts: source/build integrity, canonical official evidence, numerical engine, G3 experimental validity, G4 population validity, G5 Champion/serving lifecycle, G6 feedback/monitoring, G7 durability/recovery and G8 security/operations. The current #105/v1 readiness evaluator is structural-only; its review already identifies missing gate-specific semantic verifiers and full release-tuple cross-checks. #110/#074 must close those gaps before the global evaluator can trust a G3 receipt.
+
+G3 PASS cannot imply G7 backup/restore PASS, G8 security PASS, three-slot Champion readiness, shadow activation or production authorization. This PR's output is an input to LOT-067, never a replacement for its global release gate.
