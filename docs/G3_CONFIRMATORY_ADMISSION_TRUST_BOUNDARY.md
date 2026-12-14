@@ -246,3 +246,11 @@ This integration emits only a versioned, read-only LOT-067 **G3 experimental-val
 The global LOT-067 state requires independently verified G0–G8 receipts: source/build integrity, canonical official evidence, numerical engine, G3 experimental validity, G4 population validity, G5 Champion/serving lifecycle, G6 feedback/monitoring, G7 durability/recovery and G8 security/operations. The current #105/v1 readiness evaluator is structural-only; its review already identifies missing gate-specific semantic verifiers and full release-tuple cross-checks. #110/#074 must close those gaps before the global evaluator can trust a G3 receipt.
 
 G3 PASS cannot imply G7 backup/restore PASS, G8 security PASS, three-slot Champion readiness, shadow activation or production authorization. This PR's output is an input to LOT-067, never a replacement for its global release gate.
+
+### 9.11 Full model-artifact inventory verification
+
+The current LOT-074 G3 verifier on #111 checks the model-artifact JSONL digest, byte count and expected 15,894 line count, but does not parse/validate the artifact objects or resolve terminal-ledger artifact IDs against them. Its positive test fixture currently uses 15,894 empty `{}` JSON objects and still expects G3 verification to pass. This is not artifact-content verification.
+
+The integrated G3 verifier must strictly parse every artifact line, reject duplicate keys, validate the closed artifact schema, recompute each content-addressed artifact ID and build an exact ID index. Every non-uniform terminal-ledger reference must resolve to the exact artifact bytes and match model family, zone, snapshot, training cutoff/row count, model configuration and feature-schema identities. Reject missing, duplicate, unreferenced, cross-zone, cross-target and wrong-run artifacts. The v2 path must additionally bind each artifact-provenance record to the registry-derived experiment/spec/protocol/trial/attempt/execution/attestation tuple and LOT-065 commit/read-back receipts.
+
+Replace the empty-object fixture with valid content-addressed artifacts. Add a regression test proving the current `{}\n` × 15,894 fixture fails even when every enclosing file digest, byte count and ledger reference is recomputed.
