@@ -38,7 +38,7 @@ The confirmatory path must execute this order:
 5. Re-check exact `experiment_id`, `spec_sha256`, LOT-055 protocol digest, trial-plan digest, signer role, policy version, expiry and revocation.
 6. Validate frozen snapshot digest, cutoff, exact target IDs and target-manifest digest.
 7. `ExperimentRegistry.start_trial()` itself must enforce the protected verifier contract for v2 confirmatory specs, so callers cannot bypass the runner. Fetch external approval/revocation evidence with strict timeouts outside the ledger lock. Then, under the lock, take a fresh atomic registry snapshot, re-resolve the exact receipt/spec/trial/execution binding, locally validate the signed attestation, policy, validity window and revocation-evidence freshness, and append the start event in the same critical section. Never perform unbounded network I/O while holding the event-log lock; the under-lock verification must be bounded, deterministic and side-effect-free.
-8. Append the immutable trial-start event with the approval receipt digest. The current callback returns literal `True`; structured attestation persistence remains a separate blocker described above.
+8. Append the immutable trial-start event with both the approval receipt digest and the canonical protected-attestation digest (plus verifier/policy identity as required by the closed event schema). The current implementation still accepts literal `True` and persists only the receipt digest; this remains a blocker, not an accepted implementation.
 
 Any failure at steps 1–7 must leave the registry event-chain head and event count unchanged.
 
